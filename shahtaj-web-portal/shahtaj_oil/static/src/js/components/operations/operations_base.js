@@ -2084,7 +2084,15 @@ export class OperationsBase extends Component {
         this.closeImagePreview();
     }
 
-    async resetDmJobField(jobId) {
+    resetDmJobField(jobId) {
+        this.showConfirm(
+            "Reset stop to Not Started?",
+            "Leftover on the van will be reserved again for this job. If stock was already returned to the warehouse or used for walk-in after Shop Closed / Failed, the DM may have nothing left and will need a new pick from the warehouse.",
+            () => this._doResetDmJobField(jobId),
+        );
+    }
+
+    async _doResetDmJobField(jobId) {
         try {
             await this.orm.call("shahtaj.dm.delivery", "action_field_reset_pending", [[jobId]]);
             this.notification.add("Field status reset to pending.", { type: "success" });
@@ -2097,7 +2105,15 @@ export class OperationsBase extends Component {
         }
     }
 
-    async returnDmJobWarehouse(jobId) {
+    returnDmJobWarehouse(jobId) {
+        this.showConfirm(
+            "Return undelivered stock?",
+            "Move leftover van stock for this shop back to the warehouse and mark the job Returned. If stock was already free-returned or used for walk-in, Dist will still mark Returned so the dashboard matches reality.",
+            () => this._doReturnDmJobWarehouse(jobId),
+        );
+    }
+
+    async _doReturnDmJobWarehouse(jobId) {
         try {
             await this.orm.call("shahtaj.dm.delivery", "action_return_to_warehouse", [[jobId]]);
             this.notification.add("Undelivered stock returned to warehouse.", { type: "success" });

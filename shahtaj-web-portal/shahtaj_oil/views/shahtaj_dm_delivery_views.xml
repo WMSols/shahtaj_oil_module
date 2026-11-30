@@ -125,7 +125,8 @@
                 <button name="action_return_to_warehouse" type="object"
                         string="Return WH" icon="fa-undo"
                         invisible="state not in ('picked', 'partial')"
-                        groups="shahtaj_oil.group_shahtaj_delivery_man,shahtaj_oil.group_shahtaj_distributor,shahtaj_oil.group_shahtaj_native_distributor_ui"/>
+                        groups="shahtaj_oil.group_shahtaj_delivery_man,shahtaj_oil.group_shahtaj_distributor,shahtaj_oil.group_shahtaj_native_distributor_ui"
+                        confirm="Return undelivered van stock for this shop back to the warehouse? Job will show Returned."/>
                 <button name="action_undo_delivery_to_shop" type="object"
                         string="Undo Deliver" icon="fa-reply"
                         invisible="state not in ('partial', 'delivered', 'ready', 'picked') or (state in ('ready', 'picked') and field_state != 'done')"
@@ -167,12 +168,12 @@
                             string="Shop Closed" class="btn-warning"
                             invisible="state not in ('picked', 'partial') or field_state == 'done'"
                             groups="shahtaj_oil.group_shahtaj_delivery_man"
-                            confirm="Mark shop closed / not attended? Add a note first if empty."/>
+                            confirm="Mark shop closed? Leftover on the van becomes free for walk-in or return to warehouse. Add a note first if empty."/>
                     <button name="action_field_failed" type="object"
                             string="Could Not Deliver" class="btn-danger"
                             invisible="state not in ('picked', 'partial') or field_state == 'done'"
                             groups="shahtaj_oil.group_shahtaj_delivery_man"
-                            confirm="Mark could not deliver? Stock stays on the van. Add a note first if empty."/>
+                            confirm="Mark could not deliver? Leftover stays on the van but becomes free for walk-in or return. Add a note first if empty."/>
                     <button name="action_deliver_to_shop" type="object"
                             string="Deliver to Shop (GPS)" class="oe_highlight"
                             invisible="state not in ('picked', 'partial')"
@@ -194,7 +195,8 @@
                     <button name="action_field_reset_pending" type="object"
                             string="Reset Stop" class="btn-secondary"
                             invisible="field_state not in ('in_transit', 'not_attended', 'failed', 'done') or state in ('delivered', 'returned')"
-                            groups="shahtaj_oil.group_shahtaj_distributor"/>
+                            groups="shahtaj_oil.group_shahtaj_distributor"
+                            confirm="Reset this stop to Not Started? Leftover on the van will be reserved again for this job. If stock was already returned or used for walk-in, the DM may have nothing left and will need a new pick."/>
                     <button name="action_print_invoice" type="object"
                             string="Print Invoice" class="btn-secondary"
                             invisible="state == 'not_ready'"

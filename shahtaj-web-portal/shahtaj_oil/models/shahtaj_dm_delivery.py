@@ -112,7 +112,8 @@ class ShahtajDmDelivery(models.Model):
             'This shop stop only (not the DM day status).\n'
             'Not Started → Heading to Shop → Shop Closed / Could Not Deliver / Stop Done.\n'
             'Day-level “Left Office” is on My Day Session, not this field.\n'
-            'Shop Closed and Could Not Deliver require a note.'
+            'Shop Closed and Could Not Deliver require a note and free leftover '
+            'van stock for walk-in or return to warehouse.'
         ),
     )
     delivery_progress = fields.Selection(
@@ -1341,7 +1342,10 @@ class ShahtajDmDelivery(models.Model):
 
     @api.model
     def _shahtaj_free_wh_van_transfer(self, dm, qty_by_product, direction):
-        """Free WH ↔ van internal transfer (does not update delivery job lines).
+        """Free WH ↔ van internal transfer.
+
+        Van→WH also reconciles Shop Closed / Could Not Deliver leftovers so Dist
+        stock flips to Returned when that free stock is returned.
 
         :param dm: res.users delivery man
         :param qty_by_product: {product_id: qty}
@@ -1393,11 +1397,15 @@ class ShahtajDmDelivery(models.Model):
         if not move_vals_list:
             raise UserError(_('Set a quantity on at least one product.'))
 
-        # Van→WH free return may only use surplus (not stock reserved for open jobs).
+        # Van→WH free return may only use surplus (not stock reserved for active stops).
+        returned_qty_map = {}
         if direction == 'to_wh':
+            returned_qty_map = {
+                m['product_id']: m['product_uom_qty'] for m in move_vals_list
+            }
             self._shahtaj_assert_van_surplus(
                 dm,
-                {m['product_id']: m['product_uom_qty'] for m in move_vals_list},
+                returned_qty_map,
                 _('return to warehouse'),
             )
 
@@ -1436,6 +1444,11 @@ class ShahtajDmDelivery(models.Model):
         for move in picking.move_ids:
             move.quantity = move.product_uom_qty
         picking.with_context(skip_backorder=True, skip_sms=True).button_validate()
+
+        # Free return of Closed/Failed leftovers must sync Dist job books → Returned.
+        if direction == 'to_wh' and returned_qty_map:
+            self._shahtaj_reconcile_closed_failed_leftovers(dm, returned_qty_map)
+
         return picking
 
     def _retarget_sale_outgoing_to_van(self, van_location):
@@ -1541,12 +1554,21 @@ class ShahtajDmDelivery(models.Model):
         ]
 
     @api.model
-    def _shahtaj_unattributed_van_qty_map(self, dm, product_ids=None):
-        """Physical van qty not already tied to open job lines (picked − delivered).
+    def _shahtaj_reserved_field_states(self):
+        """Stops whose van leftover still counts as reserved (not free).
 
-        Leftover from prior days / free van loads can cover today's Still Need
-        without another warehouse pick. Also the only stock allowed for walk-in
-        / free van→WH return while jobs are still open.
+        Shop Closed / Could Not Deliver release leftover for walk-in or free return.
+        Delivered qty is already consumed; Stop Done leftover stays reserved until return.
+        """
+        return ('pending', 'in_transit', 'done')
+
+    @api.model
+    def _shahtaj_unattributed_van_qty_map(self, dm, product_ids=None):
+        """Physical van qty not reserved for active shop stops (picked − delivered).
+
+        Reserved while Stop is Not Started / Heading / Stop Done.
+        Shop Closed / Could Not Deliver leftover is free for walk-in or free return.
+        True surplus (prior days / free loads) also counts as free.
         """
         dm.ensure_one()
         van = dm._shahtaj_get_van_location()
@@ -1568,9 +1590,11 @@ class ShahtajDmDelivery(models.Model):
             if row.get('product_id')
         }
         attributed = defaultdict(float)
+        # Only active stops reserve leftover; Closed/Failed release it.
         open_jobs = self.search([
             ('delivery_man_id', '=', dm.id),
             ('state', 'in', ('ready', 'picked', 'partial')),
+            ('field_state', 'in', list(self._shahtaj_reserved_field_states())),
         ])
         for line in open_jobs.mapped('line_ids'):
             if not line.product_id:
@@ -1590,10 +1614,68 @@ class ShahtajDmDelivery(models.Model):
         }
 
     @api.model
-    def _shahtaj_assert_van_surplus(self, dm, qty_by_product, purpose):
-        """Block consuming van stock that is still reserved for open shop jobs.
+    def _shahtaj_reconcile_closed_failed_leftovers(self, dm, qty_by_product):
+        """After free van→WH return, clear Closed/Failed job leftovers Dist still shows.
 
-        Allows surplus only: physical − (picked − delivered on open jobs).
+        Consumes returned qty against Shop Closed / Could Not Deliver leftovers
+        (oldest first). When a job has no leftover left → stock state Returned.
+        Pure surplus (never tied to a job) is ignored here.
+        """
+        dm.ensure_one()
+        remaining = {
+            int(pid): float(qty or 0.0)
+            for pid, qty in (qty_by_product or {}).items()
+            if float(qty or 0.0) > 0
+        }
+        if not remaining:
+            return
+        jobs = self.search([
+            ('delivery_man_id', '=', dm.id),
+            ('state', 'in', ('ready', 'picked', 'partial')),
+            ('field_state', 'in', ('not_attended', 'failed')),
+        ], order='scheduled_date asc, id asc')
+        for job in jobs:
+            if not any(v > 0 for v in remaining.values()):
+                break
+            changed = False
+            for line in job.line_ids:
+                pid = line.product_id.id if line.product_id else False
+                if not pid or remaining.get(pid, 0.0) <= 0:
+                    continue
+                rounding = (line.product_uom_id.rounding if line.product_uom_id else None) or 0.01
+                left = line.qty_picked - line.qty_delivered
+                if float_compare(left, 0.0, precision_rounding=rounding) <= 0:
+                    continue
+                take = min(left, remaining[pid])
+                take = float_round(take, precision_rounding=rounding)
+                if float_compare(take, 0.0, precision_rounding=rounding) <= 0:
+                    continue
+                line.qty_picked = float_round(
+                    line.qty_picked - take, precision_rounding=rounding,
+                )
+                line.qty_to_pick = max(line.qty_assigned - line.qty_picked, 0.0)
+                line.qty_to_deliver = max(line.qty_assigned - line.qty_delivered, 0.0)
+                remaining[pid] = float_round(
+                    remaining[pid] - take, precision_rounding=rounding,
+                )
+                changed = True
+            if not changed:
+                continue
+            leftover = sum(
+                max(l.qty_picked - l.qty_delivered, 0.0) for l in job.line_ids
+            )
+            if leftover <= 1e-6:
+                job.with_context(shahtaj_skip_planning_log=True).write({
+                    'state': 'returned',
+                })
+                job._ensure_visit_task()
+
+    @api.model
+    def _shahtaj_assert_van_surplus(self, dm, qty_by_product, purpose):
+        """Block consuming van stock still reserved for active shop stops.
+
+        Free = physical − leftover on Not Started / Heading / Stop Done jobs.
+        Shop Closed / Could Not Deliver leftover is free.
         """
         dm.ensure_one()
         need = {
@@ -1612,8 +1694,9 @@ class ShahtajDmDelivery(models.Model):
             if float_compare(qty, available, precision_rounding=rounding) > 0:
                 raise UserError(_(
                     'Cannot %(purpose)s %(qty)s of %(product)s — only %(free)s is free on the van. '
-                    'The rest is reserved for open shop deliveries (picked, not yet delivered). '
-                    'Finish those stops, or return undelivered stock to the warehouse first.',
+                    'The rest is reserved for active shop stops (Not Started / Heading to Shop). '
+                    'Mark Shop Closed or Could Not Deliver to free that stock, finish the stop, '
+                    'or return undelivered stock for that job first.',
                     purpose=purpose,
                     qty=qty,
                     product=product.display_name if product.exists() else pid,
@@ -1868,7 +1951,7 @@ class ShahtajDmDelivery(models.Model):
         return True
 
     def action_field_not_attended(self):
-        """DM: shop closed / no one available — note required."""
+        """DM: shop closed — leftover stays on van but becomes free; note required."""
         self.ensure_one()
         self._assert_can_update_field_state()
         self._require_field_notes(_('the shop was closed / not attended'))
@@ -1876,7 +1959,7 @@ class ShahtajDmDelivery(models.Model):
         return True
 
     def action_field_failed(self):
-        """DM: could not deliver — stock stays on van; note required."""
+        """DM: could not deliver — leftover stays on van but becomes free; note required."""
         self.ensure_one()
         self._assert_can_update_field_state()
         self._require_field_notes(_('delivery failed'))
@@ -1884,7 +1967,12 @@ class ShahtajDmDelivery(models.Model):
         return True
 
     def action_field_reset_pending(self):
-        """Distributor: clear a closed/failed/stale-done stop so DM can try again."""
+        """Distributor: clear a closed/failed/stale-done stop so DM can try again.
+
+        Re-reserves any leftover still on the van for this job. If stock was
+        already free-returned or walk-in used, DM may have nothing left to deliver
+        and will need a new pick.
+        """
         self.ensure_one()
         if self.field_state not in ('not_attended', 'failed', 'in_transit', 'done'):
             raise UserError(_(
@@ -2090,7 +2178,13 @@ class ShahtajDmDelivery(models.Model):
         return True
 
     def action_return_to_warehouse(self):
-        """Return undelivered van stock for this shop order back to warehouse."""
+        """Return undelivered van stock for this shop order back to warehouse.
+
+        Always clears job leftover and sets stock → Returned (Dist sync).
+        Moves only what is still physically on the van — if stock was already
+        free-returned or used for walk-in after Shop Closed / Failed, books
+        are still closed without failing on empty van.
+        """
         self.ensure_one()
         if self.state not in ('picked', 'partial'):
             raise UserError(_('Only picked/partial deliveries can return van stock to warehouse.'))
@@ -2099,49 +2193,75 @@ class ShahtajDmDelivery(models.Model):
 
         warehouse = self._get_warehouse()
         picking_type = warehouse.int_type_id
+        Quant = self.env['stock.quant'].sudo()
         move_vals_list = []
+        had_leftover = False
+        moved_any = False
         for line in self.line_ids:
+            rounding = (line.product_uom_id.rounding if line.product_uom_id else None) or 0.01
             return_qty = max(line.qty_picked - line.qty_delivered, 0.0)
-            if return_qty <= 0:
+            if float_compare(return_qty, 0.0, precision_rounding=rounding) <= 0:
                 continue
-            move_vals_list.append({
-                'product_id': line.product_id.id,
-                'product_uom_qty': return_qty,
-                'product_uom': line.product_uom_id.id,
-                'location_id': self.van_location_id.id,
-                'location_dest_id': warehouse.lot_stock_id.id,
-            })
-            # Keep qty_delivered; reduce qty_picked to what was actually delivered
+            had_leftover = True
+            quants = Quant.search([
+                ('product_id', '=', line.product_id.id),
+                ('location_id', '=', self.van_location_id.id),
+            ])
+            available = sum(quants.mapped('quantity'))
+            move_qty = float_round(
+                min(return_qty, max(available, 0.0)),
+                precision_rounding=rounding,
+            )
+            if float_compare(move_qty, 0.0, precision_rounding=rounding) > 0:
+                move_vals_list.append({
+                    'product_id': line.product_id.id,
+                    'product_uom_qty': move_qty,
+                    'product_uom': line.product_uom_id.id,
+                    'location_id': self.van_location_id.id,
+                    'location_dest_id': warehouse.lot_stock_id.id,
+                })
+                moved_any = True
+            # Keep qty_delivered; clear leftover on books either way
             line.qty_picked = line.qty_delivered
             line.qty_to_pick = max(line.qty_assigned - line.qty_picked, 0.0)
             line.qty_to_deliver = max(line.qty_assigned - line.qty_delivered, 0.0)
-        if not move_vals_list:
+        if not had_leftover:
             raise UserError(_('No undelivered van stock to return for this order.'))
 
-        picking = self._create_stock_picking(
-            picking_type=picking_type,
-            location_id=self.van_location_id,
-            location_dest_id=warehouse.lot_stock_id,
-            origin=f"DM Return: {self.sale_order_id.name}",
-            move_vals_list=move_vals_list,
-        )
-        picking.action_confirm()
-        picking.action_assign()
-        for move in picking.move_ids:
-            move.quantity = move.product_uom_qty
-        picking.with_context(skip_backorder=True, skip_sms=True).button_validate()
+        picking = False
+        if move_vals_list:
+            picking = self._create_stock_picking(
+                picking_type=picking_type,
+                location_id=self.van_location_id,
+                location_dest_id=warehouse.lot_stock_id,
+                origin=f"DM Return: {self.sale_order_id.name}",
+                move_vals_list=move_vals_list,
+            )
+            picking.action_confirm()
+            picking.action_assign()
+            for move in picking.move_ids:
+                move.quantity = move.product_uom_qty
+            picking.with_context(skip_backorder=True, skip_sms=True).button_validate()
 
-        self.write({
-            'state': 'returned',
-            'return_picking_id': picking.id,
-        })
+        vals = {'state': 'returned'}
+        if picking:
+            vals['return_picking_id'] = picking.id
+        self.write(vals)
         self._ensure_visit_task()
-        return self._reload_form(
-            title=_('Returned to warehouse'),
-            message=_(
+        if moved_any:
+            message = _(
                 'Undelivered van stock for %(shop)s was returned to the warehouse.',
                 shop=self.partner_id.display_name,
-            ),
+            )
+        else:
+            message = _(
+                'No stock left on the van for %(shop)s (already returned or used for walk-in). '
+                'Job marked Returned so Dist matches reality.',
+                shop=self.partner_id.display_name,
+            )
+        return self._reload_form(
+            title=_('Returned to warehouse'),
+            message=message,
             notif_type='warning',
         )
 

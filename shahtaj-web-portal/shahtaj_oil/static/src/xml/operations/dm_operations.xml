@@ -1225,6 +1225,15 @@
                 </div>
             </div>
         </t>
+
+        <t t-if="this.state.confirmModal.isOpen">
+            <ConfirmModal
+                title="this.state.confirmModal.title"
+                message="this.state.confirmModal.message"
+                onConfirm="this.state.confirmModal.onConfirm"
+                onCancel="() => this.closeConfirm()"
+            />
+        </t>
         </div>
     </t>
 </templates>
