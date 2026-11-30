@@ -3462,11 +3462,14 @@ export class OperationsBase extends Component {
         const hasVanLeftover = this._jobHasLeftoverOnVan(job);
         const bullets = [];
         if (hasVanLeftover) {
-            bullets.push("• Clear van leftover");
+            bullets.push("• Clear van leftover (return or paper clear)");
         }
         bullets.push("• Reopen remaining qty");
-        bullets.push("• Stop to pending");
+        bullets.push("• Stop to pending (re-reserves leftover if still on van)");
         bullets.push("• Schedule today");
+        if (["not_attended", "failed"].includes(job.fieldState)) {
+            bullets.push("• If stock was already free-returned or walk-in used, DM may need a new pick");
+        }
 
         return {
             blocked: false,
@@ -3526,12 +3529,15 @@ export class OperationsBase extends Component {
                 return;
             }
             const name = (typeof job === "object" && (job.name || job.order)) || "this job";
+            const detail = (check.message || "").trim();
+            const base =
+                `Return leftover for ${name}?\n\n` +
+                "• Move what is still on the van\n" +
+                "• Clear job leftover\n" +
+                "• Mark job Returned";
             this.showConfirm(
                 "Return to Warehouse",
-                `Return leftover for ${name}?\n\n` +
-                    "• Move van stock\n" +
-                    "• Back to warehouse\n" +
-                    "• Clear job leftover",
+                detail ? `${base}\n\n${detail}` : base,
                 () => this.returnDmJobWarehouse(jobId),
             );
         } catch (error) {

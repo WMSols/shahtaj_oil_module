@@ -181,12 +181,12 @@
                             string="Shop Closed" class="btn-warning"
                             invisible="is_walk_in or state not in ('picked', 'partial') or field_state == 'done'"
                             groups="shahtaj_oil.group_shahtaj_delivery_man"
-                            confirm="Mark shop closed / not attended? Add a note and Shop Closed photo first if empty."/>
+                            confirm="Mark shop closed? Leftover on the van becomes free for walk-in or return to warehouse. Add a note and Shop Closed photo first if empty."/>
                     <button name="action_field_failed" type="object"
                             string="Could Not Deliver" class="btn-danger"
                             invisible="is_walk_in or state not in ('picked', 'partial') or field_state == 'done'"
                             groups="shahtaj_oil.group_shahtaj_delivery_man"
-                            confirm="Mark could not deliver? Stock stays on the van. Add a note first if empty."/>
+                            confirm="Mark could not deliver? Leftover stays on the van but becomes free for walk-in or return. Add a note first if empty."/>
                     <button name="action_deliver_to_shop" type="object"
                             string="Deliver to Shop (GPS)" class="oe_highlight"
                             invisible="is_walk_in or state not in ('picked', 'partial')"
@@ -209,7 +209,7 @@
                             string="Reset &amp; Retry" class="btn-secondary"
                             invisible="state in ('delivered', 'not_ready')"
                             groups="shahtaj_oil.group_shahtaj_office_ops,shahtaj_oil.group_shahtaj_warehouse"
-                            confirm="Reset &amp; Retry this job? Leftover van stock (if any) is returned to WH, Stock reopens Ready/Partial (delivered qty kept), Stop becomes Pending, and Delivery Day is set to today so the DM can attempt again."/>
+                            confirm="Reset &amp; Retry this job? Leftover (if any) is cleared/returned, Stock reopens Ready/Partial (delivered qty kept), Stop becomes Pending, Delivery Day is set to today. If stock was already free-returned or used for walk-in after Shop Closed / Failed, the DM may need a new pick."/>
                     <button name="action_print_invoice" type="object"
                             string="Print Invoice" class="btn-secondary"
                             invisible="state == 'not_ready'"
