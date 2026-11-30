@@ -115,9 +115,15 @@
                                 <list>
                                     <field name="date_start"/>
                                     <field name="date_end"/>
+                                    <field name="period_status" string="Period" widget="badge"
+                                           decoration-info="period_status == 'upcoming'"
+                                           decoration-success="period_status == 'current'"
+                                           decoration-muted="period_status == 'ended'"/>
                                     <field name="target_type"/>
                                     <field name="target_value"/>
                                     <field name="achieved_value"/>
+                                    <field name="currency_id" column_invisible="1"/>
+                                    <field name="sales_value" string="Sales Value"/>
                                     <field name="progress_percent" widget="progressbar"/>
                                     <field name="active"/>
                                 </list>

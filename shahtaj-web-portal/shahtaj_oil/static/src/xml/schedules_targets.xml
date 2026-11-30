@@ -42,7 +42,7 @@
                 </div>
 
 
-                <div class="p-3 bg-light border-bottom d-flex justify-content-between align-items-center">
+                <div class="p-3 bg-light border-bottom d-flex justify-content-between align-items-center gap-2 flex-wrap">
                     <div class="input-group input-group-sm w-50 shadow-sm">
                         <span class="input-group-text bg-white border-end-0">
                             <i class="fa fa-search text-muted"></i>
@@ -51,6 +51,9 @@
                                t-att-value="this.state.filters.bookers.search" 
                                t-on-input="onSearchInput"/>
                     </div>
+                    <button class="btn btn-sm btn-outline-secondary fw-bold" t-on-click="() => this.clearFilters('bookers')" t-att-disabled="this.state.isLoadingList" title="Clear search on this list">
+                        <i class="fa fa-times me-1"/> Clear Search
+                    </button>
                 </div>
                 
                 <div class="position-relative">
@@ -188,7 +191,7 @@
                                  <t t-if="this.state.scheduleForm.route_id and this.state.scheduleForm.operational_shop_count !== null">
                                     <small t-att-class="this.state.scheduleForm.operational_shop_count === 0 ? 'text-warning fw-bold d-block ' : 'text-muted d-block' ">
                                         <t t-if="this.state.scheduleForm.operational_shop_count === 0">
-                                           (No active approved shops on this route — order booker will see no visits.)
+                                           (No active approved shops on this route, order booker will see no visits.)
                                         </t>
                                         <t t-else="">
                                             ( <span class="fw-bold fs-4 text-black"><t t-esc="this.state.scheduleForm.operational_shop_count"/></span> active approved shop(s) on this route.)
@@ -279,7 +282,7 @@
                             <t t-else="">
                                 <div class="col-md-8">
                                     <div class="alert alert-info mb-0 py-2 small">
-                                        Combined targets use <b>per-product goals</b> below. Headline progress is the <b>average %</b> of those lines (0–100).
+                                        Combined targets use <b>per-product goals</b> below. Headline progress is the <b>average %</b> of those lines (0-100).
                                     </div>
                                 </div>
                             </t>
@@ -335,7 +338,7 @@
                                     </p>
                                 </t>
                                 <t t-if="!this.state.targetForm.lines.length">
-                                    <p class="small text-muted mb-0">No products yet — use <strong>Add all products</strong> or <strong>+ Add Product</strong>.</p>
+                                    <p class="small text-muted mb-0">No products yet, use <strong>Add all products</strong> or <strong>+ Add Product</strong>.</p>
                                 </t>
                                 <div t-else="" class="pe-1" style="max-height: 320px; overflow-y: auto;">
                                     <t t-foreach="this.state.targetForm.lines" t-as="line" t-key="line.product_id ? ('p-' + line.product_id) : ('empty-' + line_index)">
@@ -402,7 +405,7 @@
                             <i class="fa fa-info-circle me-1 text-primary"></i>
                             Editing a weekday updates the plan from the <strong>next</strong> that weekday.
                             Today's row is locked only if visits are already in progress or completed.
-                            <strong>Deactivated</strong> days stay listed here — activate the toggle to give the booker that day again (bookers only see active schedules).
+                            <strong>Deactivated</strong> days stay listed here, activate the toggle to give the booker that day again (bookers only see active schedules).
                         </div>
                     </div>
                     <div class="table-responsive">
@@ -453,7 +456,7 @@
                     <div class="px-4 pt-3">
                         <div class="alert alert-light border small text-muted mb-0">
                             <i class="fa fa-info-circle me-1 text-primary"></i>
-                            <strong>Deactivated</strong> targets stay listed here — turn Active on in Edit to show them to the booker again.
+                            <strong>Deactivated</strong> targets stay listed here, turn Active on in Edit to show them to the booker again.
                         </div>
                     </div>
                     <div class="table-responsive">
@@ -463,19 +466,25 @@
                                     <th class="ps-4 border-top-0">Period</th>
                                     <th class="border-top-0">Target Goal</th>
                                     <th class="border-top-0">Achieved</th>
+                                    <th class="border-top-0 text-end">Sales Value</th>
                                     <th class="border-top-0">Status</th>
                                     <th class="text-end pe-4 border-top-0">Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 <t t-if="currentBookerTargets.length === 0">
-                                    <tr><td colspan="5" class="text-center py-4 text-muted">No targets configured for this booker.</td></tr>
+                                    <tr><td colspan="6" class="text-center py-4 text-muted">No targets configured for this booker.</td></tr>
                                 </t>
                                 <t t-foreach="currentBookerTargets" t-as="tgt" t-key="tgt.id">
-                                    <tr t-att-class="!tgt.isActive ? 'table-secondary' : ''">
+                                    <tr t-att-class="!tgt.showActive ? 'table-secondary' : ''">
                                         <td class="ps-4 align-middle">
                                             <div class="fw-bold small"><t t-esc="tgt.startDate"/></div>
                                             <div class="text-muted small">to <t t-esc="tgt.endDate"/></div>
+                                            <div class="mt-1">
+                                                <span t-if="tgt.periodStatus === 'upcoming'" class="badge rounded-pill px-2 py-1 text-white" style="background-color: #17a2b8;">Upcoming</span>
+                                                <span t-elif="tgt.periodStatus === 'current'" class="badge rounded-pill bg-success text-white px-2 py-1">Current</span>
+                                                <span t-elif="tgt.periodStatus === 'ended'" class="badge rounded-pill px-2 py-1" style="background-color: #e9ecef; color: #6c757d;">Ended</span>
+                                            </div>
                                         </td>
                                         <td class="align-middle">
                                             <div class="text-dark fw-bold text-capitalize">
@@ -517,6 +526,7 @@
                                                                 <t t-else="">
                                                                     Contribution achieved <t t-esc="line.achieved_value"/>
                                                                 </t>
+                                                                · Rs <t t-esc="this.formatSalesValue(line.sales_value)"/>
                                                                 · <t t-esc="line.progress_percent"/>%
                                                             </div>
                                                             <div class="progress mt-1" style="height: 4px; max-width: 200px;">
@@ -539,8 +549,12 @@
                                                 <small class="d-block text-muted fw-normal"><t t-esc="tgt.remainingAmount"/> left</small>
                                             </t>
                                         </td>
+                                        <td class="align-middle text-end fw-bold text-nowrap">
+                                            Rs <t t-esc="this.formatSalesValue(tgt.salesValue)"/>
+                                            <small class="d-block text-muted fw-normal">booked</small>
+                                        </td>
                                         <td class="align-middle">
-                                            <span t-attf-class="badge #{tgt.isActive ? 'bg-success text-white' : 'bg-secondary text-dark'} px-2 py-1 shadow-sm"><t t-esc="tgt.status"/></span>
+                                            <span t-attf-class="badge #{tgt.showActive ? 'bg-success text-white' : 'bg-secondary text-dark'} px-2 py-1 shadow-sm"><t t-esc="tgt.status"/></span>
                                         </td>
                                         <td class="align-middle text-end pe-4">
                                             <button class="btn btn-sm btn-outline-primary me-2" t-on-click="() => this.editTarget(tgt)" title="Edit target (includes Active toggle)">Edit</button>

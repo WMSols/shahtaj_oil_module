@@ -77,7 +77,7 @@
                             <div t-if="this.isLiquidityJournal" class="col-md-6">
                                 <label class="small fw-bold">Suspense Account</label>
                                 <select class="form-select" t-on-change="(ev) => this.setJournalFormField('suspense_account_id', ev.target.value)">
-                                    <option value="" t-att-selected="this.isSelectedId(this.state.journalForm.suspense_account_id, '')">— Select —</option>
+                                    <option value="" t-att-selected="this.isSelectedId(this.state.journalForm.suspense_account_id, '')">- Select -</option>
                                     <t t-foreach="this.suspenseAccounts" t-as="acc" t-key="acc.id">
                                         <option t-att-value="this.optionId(acc.id)" t-att-selected="this.isSelectedId(this.state.journalForm.suspense_account_id, acc.id)"><t t-esc="acc.code"/> <t t-esc="acc.name"/></option>
                                     </t>
@@ -86,7 +86,7 @@
                             <div t-if="this.isPurchaseJournal" class="col-md-6">
                                 <label class="small fw-bold">Private Share Account</label>
                                 <select class="form-select" t-on-change="(ev) => this.setJournalFormField('non_deductible_account_id', ev.target.value)">
-                                    <option value="" t-att-selected="this.isSelectedId(this.state.journalForm.non_deductible_account_id, '')">— None —</option>
+                                    <option value="" t-att-selected="this.isSelectedId(this.state.journalForm.non_deductible_account_id, '')">- None -</option>
                                     <t t-foreach="this.lossAccounts" t-as="acc" t-key="acc.id">
                                         <option t-att-value="this.optionId(acc.id)" t-att-selected="this.isSelectedId(this.state.journalForm.non_deductible_account_id, acc.id)"><t t-esc="acc.code"/> <t t-esc="acc.name"/></option>
                                     </t>
@@ -95,7 +95,7 @@
                             <div t-if="this.showsProfitLoss" class="col-md-3">
                                 <label class="small fw-bold">Profit Account</label>
                                 <select class="form-select" t-on-change="(ev) => this.setJournalFormField('profit_account_id', ev.target.value)">
-                                    <option value="" t-att-selected="this.isSelectedId(this.state.journalForm.profit_account_id, '')">— None —</option>
+                                    <option value="" t-att-selected="this.isSelectedId(this.state.journalForm.profit_account_id, '')">- None -</option>
                                     <t t-foreach="this.profitAccounts" t-as="acc" t-key="acc.id">
                                         <option t-att-value="this.optionId(acc.id)" t-att-selected="this.isSelectedId(this.state.journalForm.profit_account_id, acc.id)"><t t-esc="acc.code"/> <t t-esc="acc.name"/></option>
                                     </t>
@@ -104,7 +104,7 @@
                             <div t-if="this.showsProfitLoss" class="col-md-3">
                                 <label class="small fw-bold">Loss Account</label>
                                 <select class="form-select" t-on-change="(ev) => this.setJournalFormField('loss_account_id', ev.target.value)">
-                                    <option value="" t-att-selected="this.isSelectedId(this.state.journalForm.loss_account_id, '')">— None —</option>
+                                    <option value="" t-att-selected="this.isSelectedId(this.state.journalForm.loss_account_id, '')">- None -</option>
                                     <t t-foreach="this.lossAccounts" t-as="acc" t-key="acc.id">
                                         <option t-att-value="this.optionId(acc.id)" t-att-selected="this.isSelectedId(this.state.journalForm.loss_account_id, acc.id)"><t t-esc="acc.code"/> <t t-esc="acc.name"/></option>
                                     </t>
@@ -118,7 +118,7 @@
                                     <div class="col-md-6">
                                         <label class="small fw-bold">Bank Account Number</label>
                                         <select class="form-select mb-2" t-model="this.state.journalForm.bank_account_id" t-on-change="onBankAccountChange">
-                                            <option value="">— None —</option>
+                                            <option value="">- None -</option>
                                             <t t-foreach="this.state.lookups.partnerBanks" t-as="pb" t-key="pb.id">
                                                 <option t-att-value="pb.id"><t t-esc="pb.acc_number"/></option>
                                             </t>
@@ -130,7 +130,7 @@
                                     <div t-if="this.showsBankInstitution" class="col-md-6">
                                         <label class="small fw-bold">Bank</label>
                                         <select class="form-select" t-model="this.state.journalForm.bank_id">
-                                            <option value="">— None —</option>
+                                            <option value="">- None -</option>
                                             <t t-foreach="this.state.lookups.banks" t-as="bank" t-key="bank.id">
                                                 <option t-att-value="bank.id"><t t-esc="bank.name"/></option>
                                             </t>
@@ -234,7 +234,7 @@
                                                     <tr>
                                                         <td class="ps-2">
                                                             <select class="form-select form-select-sm" t-model="line.payment_method_id">
-                                                                <option value="">— Method —</option>
+                                                                <option value="">- Method -</option>
                                                                 <t t-foreach="this.inboundPaymentMethods" t-as="pm" t-key="pm.id">
                                                                     <option t-att-value="pm.id"><t t-esc="pm.name"/></option>
                                                                 </t>
@@ -281,7 +281,7 @@
                                                     <tr>
                                                         <td class="ps-2">
                                                             <select class="form-select form-select-sm" t-model="line.payment_method_id">
-                                                                <option value="">— Method —</option>
+                                                                <option value="">- Method -</option>
                                                                 <t t-foreach="this.outboundPaymentMethods" t-as="pm" t-key="pm.id">
                                                                     <option t-att-value="pm.id"><t t-esc="pm.name"/></option>
                                                                 </t>
@@ -373,7 +373,7 @@
                                         </div>
                                         <div t-if="this.isBankJournal" class="col-md-4">
                                             <small class="text-muted d-block text-uppercase fw-bold">Bank Account Number</small>
-                                            <span class="fw-bold"><t t-esc="this.linkedBankAccountDisplay !== '—' ? this.linkedBankAccountDisplay : (this.state.journalForm.bank_acc_number || '—')"/></span>
+                                            <span class="fw-bold"><t t-esc="this.linkedBankAccountDisplay !== '—' ? this.linkedBankAccountDisplay : (this.state.journalForm.bank_acc_number || '-')"/></span>
                                         </div>
                                         <div t-if="this.isBankJournal and this.state.journalForm.bank_account_id" class="col-md-4">
                                             <small class="text-muted d-block text-uppercase fw-bold">Bank</small>
@@ -436,7 +436,7 @@
                                                     <t t-foreach="this.state.inboundLines" t-as="line" t-key="line.id">
                                                         <tr>
                                                             <td class="ps-3 fw-bold"><t t-esc="this.paymentMethodDisplay(line.payment_method_id)"/></td>
-                                                            <td><t t-esc="line.name || '—'"/></td>
+                                                            <td><t t-esc="line.name || '-'"/></td>
                                                             <td class="pe-3"><t t-esc="this.paymentAccountDisplay(line.payment_account_id)"/></td>
                                                         </tr>
                                                     </t>
@@ -464,7 +464,7 @@
                                                     <t t-foreach="this.state.outboundLines" t-as="line" t-key="line.id">
                                                         <tr>
                                                             <td class="ps-3 fw-bold"><t t-esc="this.paymentMethodDisplay(line.payment_method_id)"/></td>
-                                                            <td><t t-esc="line.name || '—'"/></td>
+                                                            <td><t t-esc="line.name || '-'"/></td>
                                                             <td class="pe-3"><t t-esc="this.paymentAccountDisplay(line.payment_account_id)"/></td>
                                                         </tr>
                                                     </t>
@@ -543,7 +543,7 @@
                                                 <tr>
                                                     <td class="ps-4 fw-bold text-dark"><t t-esc="line.account"/></td>
                                                     <td class="text-muted"><t t-esc="line.label"/></td>
-                                                    <td class="text-muted"><t t-esc="line.partner || '—'"/></td>
+                                                    <td class="text-muted"><t t-esc="line.partner || '-'"/></td>
                                                     <td class="text-end fw-bold text-dark">
                                                         <t t-if="line.debit > 0">Rs. <t t-esc="this.formatMoney(line.debit)"/></t>
                                                         <t t-else="">-</t>
@@ -580,6 +580,9 @@
                                 <span class="input-group-text bg-white border-end-0"><i class="fa fa-search text-muted"></i></span>
                                 <input type="text" class="form-control border-start-0 ps-0" placeholder="Search entries..." t-att-value="this.state.filters.entries.search" t-on-input="(ev) => this.onSearchInput(ev, 'entries')"/>
                             </div>
+                            <button class="btn btn-sm btn-outline-secondary fw-bold" t-on-click="() => this.clearFilters('entries')" t-att-disabled="this.state.isLoadingList" title="Clear all filters on this list">
+                                <i class="fa fa-times me-1"/> Clear filters
+                            </button>
                         </div>
                         <div class="position-relative overflow-hidden">
                             <t t-if="this.state.isLoadingList">
@@ -660,6 +663,9 @@
                                 <option value="miscellaneous">Miscellaneous</option>
                                 <option value="archived">Archived</option>
                             </select>
+                            <button class="btn btn-sm btn-outline-secondary fw-bold" t-on-click="() => this.clearFilters('journals')" t-att-disabled="this.state.isLoadingList" title="Clear all filters on this list">
+                                <i class="fa fa-times me-1"/> Clear filters
+                            </button>
                             <button class="btn btn-sm btn-dark fw-bold text-white shadow-sm" t-on-click="() => this.openJournalForm()">New Journal</button>
                         </div>
                     </div>
@@ -847,6 +853,9 @@
                                 <option value="inactive">Inactive</option>
                                 <option value="all">All Statuses</option>
                             </select>
+                            <button class="btn btn-sm btn-outline-secondary fw-bold" t-on-click="() => this.clearFilters('accounts')" t-att-disabled="this.state.isLoadingList" title="Clear all filters on this list">
+                                <i class="fa fa-times me-1"/> Clear filters
+                            </button>
                             <button class="btn btn-sm btn-dark fw-bold text-white shadow-sm" t-on-click="() => this.openAccountForm()">New Account</button>
                         </div>
                     </div>
@@ -940,6 +949,9 @@
                         </select>
                         <input type="date" class="form-control form-control-sm shadow-sm" style="width: 150px;" t-model="this.state.filters.audit.dateFrom" t-on-change="() => this.onFilterChange('audit')"/>
                         <input type="date" class="form-control form-control-sm shadow-sm" style="width: 150px;" t-model="this.state.filters.audit.dateTo" t-on-change="() => this.onFilterChange('audit')"/>
+                        <button class="btn btn-sm btn-outline-secondary fw-bold" t-on-click="() => this.clearFilters('audit')" t-att-disabled="this.state.isLoadingList" title="Clear all filters on this list">
+                            <i class="fa fa-times me-1"/> Clear filters
+                        </button>
                     </div>
                 </div>
                 <div class="position-relative overflow-hidden">
@@ -967,7 +979,7 @@
                                 <t t-foreach="this.state.tableAudit" t-as="row" t-key="row.id">
                                     <tr t-on-click="() => this.toggleAuditRow(row)" style="cursor: pointer;">
                                         <td class="ps-4 text-nowrap"><t t-esc="row.date"/></td>
-                                        <td><t t-esc="row.author || '—'"/></td>
+                                        <td><t t-esc="row.author || '-'"/></td>
                                         <td><span class="badge bg-light border text-dark"><t t-esc="row.model_label"/></span></td>
                                         <td class="fw-bold text-dark"><t t-esc="row.record_name"/></td>
                                         <td class="text-muted"><t t-esc="row.summary"/></td>
