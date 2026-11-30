@@ -36,14 +36,6 @@ class SaleOrder(models.Model):
         store=True,
         readonly=True,
     )
-    shahtaj_is_walk_in = fields.Boolean(
-        string='Walk-in',
-        related='partner_id.shahtaj_is_walk_in',
-        store=True,
-        index=True,
-        readonly=True,
-        help='Cash-and-carry van sale to a non-shop walk-in customer.',
-    )
     shahtaj_delivery_man_id = fields.Many2one(
         'res.users',
         string='Delivery Man (booker link)',
@@ -76,12 +68,7 @@ class SaleOrder(models.Model):
         string='Planned Delivery Date',
         compute='_compute_shahtaj_planned_delivery_date',
         inverse='_inverse_shahtaj_planned_delivery_date',
-        help=(
-            'Updates open DM jobs (including returned jobs being rescheduled). '
-            'Locked only while stock is on the van for today’s open trip, or when '
-            'every job is fully delivered. Unlocked after return, DM End Day, or '
-            'when the calendar day has passed.'
-        ),
+        help='Editable while no delivery stock has been picked. Updates open DM jobs.',
     )
     shahtaj_can_edit_delivery_plan = fields.Boolean(
         compute='_compute_shahtaj_can_edit_delivery_plan',
@@ -532,13 +519,9 @@ class SaleOrder(models.Model):
 
     def _shahtaj_user_is_distributor(self):
         user = self.env.user
-        return user.has_group('shahtaj_oil.group_shahtaj_office_ops') or user.has_group(
+        return user.has_group('shahtaj_oil.group_shahtaj_distributor') or user.has_group(
             'shahtaj_oil.group_shahtaj_distributor_financial'
         )
-
-    def _shahtaj_user_can_approve_orders(self):
-        """Distributor and Manager (via order_approver technical group)."""
-        return self.env.user.has_group('shahtaj_oil.group_shahtaj_order_approver')
 
     def _shahtaj_action_open_credit_override_wizard(self, action_type):
         self.ensure_one()
@@ -684,106 +667,12 @@ class SaleOrder(models.Model):
             if drafts:
                 drafts.sudo().button_cancel()
             order.with_context(disable_cancel_warning=True).action_cancel()
-            # Drop any leftover open jobs for this cancelled SO (listing safety net).
-            leftover = order.shahtaj_dm_delivery_ids.filtered(
-                lambda j: j.state in ('not_ready', 'ready')
-            )
-            if leftover:
-                try:
-                    with self.env.cr.savepoint():
-                        leftover.sudo().unlink()
-                except Exception:
-                    pass
             self.env['shahtaj.activity.log'].log_business(
                 operation='order.cancelled',
                 name='Cancel order',
                 related_record=order,
                 message=_(
                     'Distributor %(user)s cancelled order %(order)s.',
-                    user=self.env.user.name,
-                    order=order.name,
-                ),
-            )
-        return True
-
-    def _shahtaj_user_can_reset_to_draft(self):
-        user = self.env.user
-        if user.has_group('shahtaj_oil.group_shahtaj_kpo') or user.has_group('shahtaj_oil.group_shahtaj_warehouse'):
-            return False
-        return (
-            user.has_group('shahtaj_oil.group_shahtaj_manager')
-            or user.has_group('shahtaj_oil.group_shahtaj_office_ops')
-        )
-
-    def action_shahtaj_reset_to_draft(self):
-        """Return a live order to draft so the portal can edit lines and taxes."""
-        if not self._shahtaj_user_can_reset_to_draft():
-            raise AccessError(_('Only a distributor or manager can reset an order to draft.'))
-        for order in self:
-            if order.state == 'draft':
-                continue
-            if order.state not in ('sent', 'sale', 'cancel'):
-                raise UserError(_(
-                    'Cannot reset "%(order)s" to draft in its current state.',
-                    order=order.display_name,
-                ))
-            posted = order._shahtaj_posted_customer_invoices()
-            if posted:
-                raise UserError(_(
-                    'Cannot reset "%(order)s" to draft: it already has posted invoice(s) %(invoices)s.',
-                    order=order.display_name,
-                    invoices=', '.join(posted.mapped('display_name')),
-                ))
-            delivered = order.order_line.filtered(
-                lambda l: not l.display_type and l.qty_delivered > 0
-            )
-            if delivered:
-                raise UserError(_(
-                    'Cannot reset "%(order)s" to draft: stock has already been delivered.',
-                    order=order.display_name,
-                ))
-            jobs = order.shahtaj_dm_delivery_ids
-            busy_jobs = jobs.filtered(
-                lambda j: j.state in ('picked', 'partial', 'delivered', 'returned')
-            )
-            if busy_jobs:
-                raise UserError(_(
-                    'Cannot reset "%(order)s" to draft: delivery is already in progress or completed.',
-                    order=order.display_name,
-                ))
-            if order.state != 'cancel':
-                pending_jobs = jobs - busy_jobs
-                if pending_jobs:
-                    try:
-                        with self.env.cr.savepoint():
-                            pending_jobs.sudo().unlink()
-                    except Exception:
-                        pass
-                drafts = order.invoice_ids.filtered(
-                    lambda m: m.state == 'draft' and m.move_type == 'out_invoice'
-                )
-                if drafts:
-                    drafts.sudo().button_cancel()
-                order.with_context(disable_cancel_warning=True).action_cancel()
-            order.action_draft()
-            if order.state != 'draft':
-                vals = {
-                    'state': 'draft',
-                    'signature': False,
-                    'signed_by': False,
-                    'signed_on': False,
-                }
-                if 'locked' in order._fields:
-                    vals['locked'] = False
-                order.write(vals)
-            elif 'locked' in order._fields and order.locked:
-                order.write({'locked': False})
-            self.env['shahtaj.activity.log'].log_business(
-                operation='order.reset_draft',
-                name='Reset order to draft',
-                related_record=order,
-                message=_(
-                    '%(user)s reset order %(order)s to draft.',
                     user=self.env.user.name,
                     order=order.name,
                 ),
@@ -847,12 +736,10 @@ class SaleOrder(models.Model):
             delivered = sum(storable_lines.mapped('qty_delivered'))
             remaining = ordered - delivered
             order.shahtaj_qty_to_deliver = max(remaining, 0.0)
-            if float_compare(remaining, 0.0, precision_digits=2) <= 0:
-                order.shahtaj_delivery_status = (
-                    'done' if float_compare(ordered, 0.0, precision_digits=2) > 0 else 'no_stock'
-                )
-            elif float_compare(delivered, 0.0, precision_digits=2) <= 0:
+            if float_compare(delivered, 0.0, precision_digits=2) <= 0:
                 order.shahtaj_delivery_status = 'pending'
+            elif float_compare(remaining, 0.0, precision_digits=2) <= 0:
+                order.shahtaj_delivery_status = 'done'
             else:
                 order.shahtaj_delivery_status = 'partial'
 
@@ -877,38 +764,6 @@ class SaleOrder(models.Model):
                 order=self.display_name,
             ))
 
-    shahtaj_has_qty_to_invoice = fields.Boolean(
-        string='Has Qty To Invoice',
-        compute='_compute_shahtaj_invoice_qty_flags',
-        store=True,
-        help='True when at least one product line still has qty_to_invoice > 0.',
-    )
-    shahtaj_is_partially_invoiced = fields.Boolean(
-        string='Partially Invoiced',
-        compute='_compute_shahtaj_invoice_qty_flags',
-        store=True,
-        help='True when some qty is already invoiced but invoiceable qty remains.',
-    )
-
-    @api.depends(
-        'order_line.qty_invoiced',
-        'order_line.qty_to_invoice',
-        'order_line.display_type',
-        'order_line.product_id',
-        'invoice_status',
-    )
-    def _compute_shahtaj_invoice_qty_flags(self):
-        for order in self:
-            lines = order.order_line.filtered(
-                lambda line: not line.display_type and line.product_id
-            )
-            has_remaining = any(line.qty_to_invoice > 0 for line in lines)
-            has_invoiced = any(line.qty_invoiced > 0 for line in lines)
-            order.shahtaj_has_qty_to_invoice = bool(lines and has_remaining)
-            order.shahtaj_is_partially_invoiced = bool(
-                lines and has_invoiced and has_remaining
-            )
-
     def _shahtaj_prepare_lines_for_order_invoice(self):
         """Force ordered-qty policy and refresh stored qty_to_invoice on this SO."""
         self.ensure_one()
@@ -927,95 +782,40 @@ class SaleOrder(models.Model):
                     line.qty_to_invoice = line.product_uom_qty - line.qty_invoiced
         return lines
 
-    def _shahtaj_invoiceable_product_lines(self):
-        """Product lines that still have qty left to invoice."""
-        self.ensure_one()
-        return self.order_line.filtered(
-            lambda line: not line.display_type and line.product_id and line.qty_to_invoice > 0
-        )
-
-    def _shahtaj_assert_invoice_lines_linked(self, invoices):
-        """Ensure customer invoice product lines are linked back to this SO."""
-        self.ensure_one()
-        for invoice in invoices:
-            product_lines = invoice.invoice_line_ids.filtered(
-                lambda line: not line.display_type and line.product_id
-            )
-            unlinked = product_lines.filtered(lambda line: not line.sale_line_ids)
-            if unlinked:
-                raise UserError(_(
-                    'Cannot post invoice for %(order)s: line(s) %(lines)s are not '
-                    'linked to the sales order. Fix the link or recreate the invoice.',
-                    order=self.display_name,
-                    lines=', '.join(unlinked.mapped('display_name')),
-                ))
-
     def action_shahtaj_create_and_post_invoice(self):
-        """Invoice remaining ordered qty and post — required before DM assign.
-
-        Partial invoices (from Edit Invoice or elsewhere) stay valid: this method
-        posts any draft customer invoices first, then creates a new linked invoice
-        for whatever qty_to_invoice remains.
-        """
+        """Invoice ordered quantities and post — required before DM assign."""
         self.ensure_one()
         self._shahtaj_assert_not_cancelled()
         user = self.env.user
-        warehouse_only = user.has_group('shahtaj_oil.group_shahtaj_warehouse') and not (
-            user.has_group('shahtaj_oil.group_shahtaj_distributor_financial')
-            or user.has_group('account.group_account_invoice')
-            or user.has_group('base.group_system')
-        )
         if not (
             user.has_group('shahtaj_oil.group_shahtaj_distributor_financial')
             or user.has_group('account.group_account_invoice')
             or user.has_group('base.group_system')
-            or user.has_group('shahtaj_oil.group_shahtaj_warehouse')
         ):
             raise AccessError(_('You need financial access to create invoices.'))
         if self.state not in ('sale', 'done'):
             raise UserError(_('Confirm the sales order before invoicing.'))
 
-        # Warehouse can dispatch and invoice, but has no accounting write ACL.
-        order = self.sudo() if warehouse_only else self
+        posted = self._shahtaj_posted_customer_invoices()
+        if posted:
+            return posted.ids
 
-        order._shahtaj_prepare_lines_for_order_invoice()
-        result_invoices = self.env['account.move']
-
-        drafts = order.invoice_ids.filtered(
+        drafts = self.invoice_ids.filtered(
             lambda move: move.state == 'draft' and move.move_type == 'out_invoice'
         )
         if drafts:
-            order._shahtaj_assert_invoice_lines_linked(drafts)
             drafts.action_post()
-            result_invoices |= drafts
-            order._shahtaj_prepare_lines_for_order_invoice()
+            return drafts.ids
 
-        if not order._shahtaj_invoiceable_product_lines():
-            posted = order._shahtaj_posted_customer_invoices()
-            if posted:
-                # Invoiced qty already covers ordered (equal or higher via Edit Invoice).
-                # Do not reopen the posted invoice as if Generate Invoice created a new one.
-                raise UserError(_(
-                    '%(order)s has no remaining quantity to invoice '
-                    '(invoiced qty already covers the order). '
-                    'Open the existing invoice from Customer Invoices if you need it.',
-                    order=self.display_name,
-                ))
-            raise UserError(_(
-                'No invoiceable quantity on %(order)s after switching to ordered quantities.',
-                order=self.display_name,
-            ))
-
-        invoices = order._create_invoices(final=False)
+        self._shahtaj_prepare_lines_for_order_invoice()
+        invoices = self._create_invoices(final=False)
         if not invoices:
             raise UserError(_(
                 'No invoiceable quantity on %(order)s after switching to ordered quantities.',
                 order=self.display_name,
             ))
-        order._shahtaj_assert_invoice_lines_linked(invoices)
         invoices.action_post()
-        result_invoices |= invoices
-        return result_invoices.ids
+        return invoices.ids
 
     @api.depends(
         'shahtaj_dm_delivery_ids.delivery_man_id',
@@ -1029,18 +829,6 @@ class SaleOrder(models.Model):
             order.shahtaj_assigned_dm_id = job.delivery_man_id if job else False
             order.shahtaj_dm_scheduled_date = job.scheduled_date if job else False
 
-    def _shahtaj_jobs_for_delivery_day_edit(self):
-        """Jobs that may receive a Planned Delivery Date change.
-
-        Includes returned jobs (reschedule reopens a new pick cycle).
-        Excludes fully delivered and jobs that still have leftover on the van.
-        """
-        self.ensure_one()
-        return self.shahtaj_dm_delivery_ids.filtered(
-            lambda j: j.state != 'delivered'
-            and not j._shahtaj_is_active_loaded_trip_locked()
-        )
-
     @api.depends(
         'shahtaj_dm_delivery_ids.scheduled_date',
         'shahtaj_dm_delivery_ids.state',
@@ -1049,61 +837,48 @@ class SaleOrder(models.Model):
     )
     def _compute_shahtaj_planned_delivery_date(self):
         for order in self:
-            # Prefer jobs Dist can still move; else any open / finished job date.
-            editable = order._shahtaj_jobs_for_delivery_day_edit().sorted('id')
             open_jobs = order.shahtaj_dm_delivery_ids.filtered(
-                lambda j: j.state != 'delivered',
+                lambda j: j.state not in ('picked', 'partial', 'delivered', 'returned'),
             ).sorted('id')
-            jobs = editable or open_jobs or order.shahtaj_dm_delivery_ids.sorted('id')
+            jobs = open_jobs or order.shahtaj_dm_delivery_ids.sorted('id')
             order.shahtaj_planned_delivery_date = jobs[:1].scheduled_date if jobs else False
 
     @api.depends(
         'state',
         'shahtaj_delivery_status',
         'shahtaj_dm_delivery_ids.state',
-        'shahtaj_dm_delivery_ids.scheduled_date',
-        'shahtaj_dm_delivery_ids.delivery_man_id',
-        'shahtaj_dm_delivery_ids.line_ids.qty_picked',
-        'shahtaj_dm_delivery_ids.line_ids.qty_delivered',
     )
     def _compute_shahtaj_can_edit_delivery_plan(self):
         for order in self:
             if order.state not in ('sale', 'done'):
                 order.shahtaj_can_edit_delivery_plan = False
                 continue
-            order.shahtaj_can_edit_delivery_plan = bool(
-                order._shahtaj_jobs_for_delivery_day_edit()
+            open_jobs = order.shahtaj_dm_delivery_ids.filtered(
+                lambda j: j.state not in ('picked', 'partial', 'delivered', 'returned'),
             )
+            order.shahtaj_can_edit_delivery_plan = bool(open_jobs)
 
     def _inverse_shahtaj_planned_delivery_date(self):
         for order in self:
-            if order.state not in ('sale', 'done'):
+            if not order.shahtaj_can_edit_delivery_plan:
                 raise UserError(_(
                     'Cannot change the planned delivery date for %(order)s — '
-                    'confirm the order and assign delivery men first.',
+                    'confirm the order and assign delivery men first, or stock may '
+                    'already be picked.',
                     order=order.display_name,
                 ))
             open_jobs = order.shahtaj_dm_delivery_ids.filtered(
-                lambda j: j.state != 'delivered',
+                lambda j: j.state not in ('picked', 'partial', 'delivered', 'returned'),
             )
             if not open_jobs:
                 raise UserError(_(
-                    'No open delivery jobs to reschedule for %(order)s. '
-                    'Fully delivered jobs stay closed.',
-                    order=order.display_name,
-                ))
-            editable = order._shahtaj_jobs_for_delivery_day_edit()
-            if not editable:
-                raise UserError(_(
-                    'Cannot change the planned delivery date for %(order)s — '
-                    'leftover stock is still on the van. Return undelivered stock '
-                    '(or Reset & Retry) before rescheduling.',
+                    'No open delivery jobs to reschedule for %(order)s.',
                     order=order.display_name,
                 ))
             old_dates = ', '.join({
-                str(d) for d in editable.mapped('scheduled_date') if d
+                str(d) for d in open_jobs.mapped('scheduled_date') if d
             }) or '—'
-            editable.with_context(shahtaj_skip_planning_log=True).write({
+            open_jobs.with_context(shahtaj_skip_planning_log=True).write({
                 'scheduled_date': order.shahtaj_planned_delivery_date,
             })
             self.env['shahtaj.activity.log'].log_business(
@@ -1295,7 +1070,7 @@ class SaleOrder(models.Model):
         tracked_order_fields = {'date_order'}
         user = self.env.user
         is_distributor = (
-            user.has_group('shahtaj_oil.group_shahtaj_office_ops')
+            user.has_group('shahtaj_oil.group_shahtaj_distributor')
             and not user._is_public()
         )
         if tracked_order_fields.intersection(vals) and is_distributor:
@@ -1321,17 +1096,13 @@ class SaleOrder(models.Model):
         return res
 
     def _shahtaj_distributor_needs_stock_sudo(self):
-        """Office/KPO users may lack stock.picking ACL used by delivery fields."""
+        """Custom-portal distributors lack stock.picking ACL used by delivery fields."""
         if self.env.su:
             return False
         user = self.env.user
         if user.has_group('stock.group_stock_user'):
             return False
-        return (
-            user.has_group('shahtaj_oil.group_shahtaj_office_ops')
-            or user.has_group('shahtaj_oil.group_shahtaj_kpo')
-            or user.has_group('shahtaj_oil.group_shahtaj_warehouse')
-        )
+        return user.has_group('shahtaj_oil.group_shahtaj_distributor')
 
     def _compute_delivery_status(self):
         if self._shahtaj_distributor_needs_stock_sudo():

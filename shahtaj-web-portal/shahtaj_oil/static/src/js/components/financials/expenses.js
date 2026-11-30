@@ -1,8 +1,8 @@
 /** @odoo-module **/
 
-import { Component, useState, onWillStart, onWillUpdateProps, onWillDestroy } from "@odoo/owl";
+import { Component, useState, onWillStart, onWillUpdateProps } from "@odoo/owl";
 import { useService } from "@web/core/utils/hooks";
-import { hasFinancialAccess, openPortalBusy, releaseOwnerPortalBusy } from "../../shahtaj_access";
+import { hasFinancialAccess, notifyPortalBusy } from "../../shahtaj_access";
 import { ConfirmModal } from "../confirm_modal";
 import { formatDate, invalidateFinancialStats } from "./financials_cache";
 
@@ -16,7 +16,6 @@ export class Expenses extends Component {
     setup() {
         this.notification = useService("notification");
         this.orm = useService("orm");
-        this._listFetchToken = 0;
         const today = new Date();
         const ITEMS_PER_PAGE = 50;
         this.state = useState({
@@ -74,7 +73,6 @@ export class Expenses extends Component {
             };
         };
         this.debouncedFetchActiveList = this.debounceSearch(() => this.fetchActiveList(), 400);
-        onWillDestroy(() => releaseOwnerPortalBusy(this));
         onWillUpdateProps(async (nextProps) => {
             if (nextProps.refreshNonce !== this.props.refreshNonce) {
                 await this.loadExpenseLookups();
@@ -113,26 +111,6 @@ export class Expenses extends Component {
         this.fetchActiveList(); // Dropdowns don't need debouncing, fetch immediately
     }
 
-    clearFilters(listKey) {
-        const defaults = {
-            expenses: { search: "", status: "all" },
-            expenseCategories: { search: "" },
-        };
-        if (!defaults[listKey]) {
-            return;
-        }
-        this.state.filters[listKey] = { ...defaults[listKey] };
-        if (this.state.pagination[listKey]) {
-            this.state.pagination[listKey].page = 1;
-        }
-        if (listKey === "expenses") {
-            this.state.tableExpenses = [];
-        } else if (listKey === "expenseCategories") {
-            this.state.tableExpenseCategories = [];
-        }
-        this.fetchActiveList();
-    }
-
     changePage(listKey, direction) {
         const pag = this.state.pagination[listKey];
         const newPage = pag.page + direction;
@@ -166,9 +144,8 @@ export class Expenses extends Component {
             : (this.state.activeSubTab === 'expenses' ? tabMap[this.state.expenseSubTab] : (this.state.activeSubTab === 'po_management' ? tabMap[this.state.poSubTab] : tabMap[this.state.invoiceSubTab]));
         if (!config) return;
 
-        const fetchToken = ++this._listFetchToken;
         this.state.isLoadingList = true;
-        const endBusy = openPortalBusy(this);
+        notifyPortalBusy(true);
         try {
             const { stateKey, model, fields } = config;
             const pag = this.state.pagination[stateKey];
@@ -179,7 +156,7 @@ export class Expenses extends Component {
             }
             
             if (stateKey === 'allOrders') domain.push(["shahtaj_visit_id", "!=", false]);
-            if (stateKey === 'orders') domain.push(["shahtaj_visit_id", "!=", false], ["shahtaj_has_qty_to_invoice", "=", true]);
+            if (stateKey === 'orders') domain.push(["shahtaj_visit_id", "!=", false], ["invoice_status", "=", "to invoice"]);
             if (stateKey === 'invoices') domain.push(["move_type", "in", ["out_invoice"]], ["partner_id.is_shahtaj_shop", "=", true]);
             if (stateKey === 'creditNotes') domain.push(["move_type", "=", "out_refund"], ["partner_id.is_shahtaj_shop", "=", true]);
             if (stateKey === 'payments') domain.push(["partner_id.is_shahtaj_shop", "=", true]);
@@ -256,30 +233,20 @@ export class Expenses extends Component {
             // outstanding_balance is computed/non-stored, so shop balances must be sorted in JS
             // (highest outstanding first) then sliced to keep pagination ranking correct.
             const sortShopBalances = stateKey === 'credits' && this.state.creditSubView === 'balances';
-            let records;
+            const searchReadOptions = sortShopBalances
+                ? { context: queryContext }
+                : { limit: pag.limit, offset: (pag.page - 1) * pag.limit, order: "id desc", context: queryContext };
+            const [total, fetchedRecords] = await Promise.all([
+                sortShopBalances ? Promise.resolve(0) : this.orm.searchCount(model, domain, { context: queryContext }),
+                this.orm.searchRead(model, domain, fields, searchReadOptions)
+            ]);
+            let records = fetchedRecords;
             if (sortShopBalances) {
-                const page = await this.orm.call(
-                    "shahtaj.portal.read",
-                    "shahtaj_credit_balance_page",
-                    [{
-                        search: (filters && filters.search) || "",
-                        hasCreditLimit: Boolean(this.state.filters.credits && this.state.filters.credits.hasCreditLimit),
-                        creditSubView: "balances",
-                    }, pag.page, pag.limit],
-                );
-                records = page.records || [];
-                this.state.pagination[stateKey].total = page.total || 0;
+                records = [...fetchedRecords].sort((a, b) => (b.outstanding_balance || 0) - (a.outstanding_balance || 0));
+                this.state.pagination[stateKey].total = records.length;
+                const start = (pag.page - 1) * pag.limit;
+                records = records.slice(start, start + pag.limit);
             } else {
-                const [total, fetchedRecords] = await Promise.all([
-                    this.orm.searchCount(model, domain, { context: queryContext }),
-                    this.orm.searchRead(model, domain, fields, {
-                        limit: pag.limit,
-                        offset: (pag.page - 1) * pag.limit,
-                        order: "id desc",
-                        context: queryContext,
-                    }),
-                ]);
-                records = fetchedRecords;
                 this.state.pagination[stateKey].total = total;
             }
             // 5. MAP DATA TO UI
@@ -389,14 +356,10 @@ export class Expenses extends Component {
                 this.state.tableExpenseCategories = records;
             }
         } catch (error) {
-            if (fetchToken === this._listFetchToken) {
-                this.notification.add("Failed to fetch list: " + (error.data?.message || error.message), { type: "danger" });
-            }
+            this.notification.add("Failed to fetch list: " + (error.data?.message || error.message), { type: "danger" });
         } finally {
-            endBusy();
-            if (fetchToken === this._listFetchToken) {
-                this.state.isLoadingList = false;
-            }
+            this.state.isLoadingList = false;
+            notifyPortalBusy(false);
         }
     }
     showConfirm(title, message, onConfirmCallback) {

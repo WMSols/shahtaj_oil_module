@@ -5,7 +5,6 @@ from collections import defaultdict
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
-from odoo.osv import expression
 from odoo.tools import float_compare, float_is_zero, float_round
 
 _logger = logging.getLogger(__name__)
@@ -45,17 +44,9 @@ class ShahtajDmDelivery(models.Model):
     )
     partner_id = fields.Many2one(
         related='sale_order_id.partner_id',
-        string='Shop / Customer',
+        string='Shop',
         store=True,
         readonly=True,
-    )
-    is_walk_in = fields.Boolean(
-        string='Walk-in',
-        related='sale_order_id.shahtaj_is_walk_in',
-        store=True,
-        index=True,
-        readonly=True,
-        help='Cash-and-carry van sale (not a shop visit delivery).',
     )
     order_booker_id = fields.Many2one(
         related='sale_order_id.shahtaj_order_booker_id',
@@ -121,41 +112,25 @@ class ShahtajDmDelivery(models.Model):
             'This shop stop only (not the DM day status).\n'
             'Not Started → Heading to Shop → Shop Closed / Could Not Deliver / Stop Done.\n'
             'Day-level “Left Office” is on My Day Session, not this field.\n'
-            'Shop Closed requires a note and a photo; Could Not Deliver requires a note.'
+            'Shop Closed and Could Not Deliver require a note.'
         ),
+    )
+    delivery_progress = fields.Selection(
+        [
+            ('pending', 'Pending'),
+            ('partial', 'Partial'),
+            ('done', 'Done'),
+        ],
+        string='Progress (internal)',
+        compute='_compute_delivery_progress',
+        store=True,
+        index=True,
+        help='Internal coarse summary derived from Status. Prefer Status in the UI.',
     )
     scheduled_date = fields.Date(
         string='Delivery Day',
         index=True,
-        help=(
-            'Day this delivery is planned for (My Deliveries / Today Load). '
-            'Locked while this job still has leftover stock on the van '
-            '(picked minus delivered). Unlock by Return WH, Reset & Retry, '
-            'or finishing delivery. Free-van reservation stays today-only; '
-            'End Day alone does not unlock while stock remains on the van. '
-            'Fully delivered stays closed.'
-        ),
-    )
-    is_overdue = fields.Boolean(
-        string='Overdue / Not Done',
-        compute='_compute_schedule_status',
-        search='_search_is_overdue',
-        help=(
-            'Open job with no delivery day or a day before today. '
-            'Distributor should reschedule these; they are not shown on the DM day plan.'
-        ),
-    )
-    schedule_status = fields.Selection(
-        [
-            ('unscheduled', 'Unscheduled'),
-            ('today', 'Today'),
-            ('overdue', 'Overdue'),
-            ('future', 'Future'),
-            ('closed', 'Closed'),
-        ],
-        string='Schedule',
-        compute='_compute_schedule_status',
-        help='Relative to today for open jobs; Closed when delivered (or still returned).',
+        help='Day this delivery is planned for (My Deliveries / Today Load).',
     )
     scheduled_time = fields.Float(
         string='Planned Delivery Time',
@@ -192,78 +167,11 @@ class ShahtajDmDelivery(models.Model):
         index=True,
         help='Stored flag so plan/list APIs avoid loading the proof image binary.',
     )
-    shop_closed_image = fields.Image(
-        string='Shop Closed Photo',
-        max_width=1920,
-        max_height=1920,
-        copy=False,
-        help='Photo proving the shop was closed / not attended (required for Shop Closed).',
-    )
-    has_shop_closed_photo = fields.Boolean(
-        string='Has Shop Closed Photo',
-        compute='_compute_has_shop_closed_photo',
-        store=True,
-        index=True,
-        help='Stored flag so list APIs avoid loading the shop-closed image binary.',
-    )
 
     @api.depends('delivery_proof_image')
     def _compute_has_delivery_proof(self):
         for rec in self:
             rec.has_delivery_proof = bool(rec.delivery_proof_image)
-
-    @api.depends('shop_closed_image')
-    def _compute_has_shop_closed_photo(self):
-        for rec in self:
-            rec.has_shop_closed_photo = bool(rec.shop_closed_image)
-
-    @api.depends('scheduled_date', 'state')
-    @api.depends_context('uid', 'tz')
-    def _compute_schedule_status(self):
-        today = fields.Date.context_today(self)
-        open_states = ('not_ready', 'ready', 'picked', 'partial')
-        for rec in self:
-            if rec.state not in open_states:
-                rec.is_overdue = False
-                rec.schedule_status = 'closed'
-                continue
-            day = rec.scheduled_date
-            if not day:
-                rec.is_overdue = True
-                rec.schedule_status = 'unscheduled'
-            elif day < today:
-                rec.is_overdue = True
-                rec.schedule_status = 'overdue'
-            elif day == today:
-                rec.is_overdue = False
-                rec.schedule_status = 'today'
-            else:
-                rec.is_overdue = False
-                rec.schedule_status = 'future'
-
-    def _search_is_overdue(self, operator, value):
-        """Allow search/filter on is_overdue without storing the field."""
-        today = fields.Date.context_today(self)
-        open_domain = [('state', 'in', ('not_ready', 'ready', 'picked', 'partial'))]
-        overdue_domain = [
-            '|',
-            ('scheduled_date', '=', False),
-            ('scheduled_date', '<', today),
-        ]
-        positive = (operator, value) in (
-            ('=', True), ('!=', False), ('=', 1),
-        )
-        negative = (operator, value) in (
-            ('=', False), ('!=', True), ('=', 0),
-        )
-        if positive:
-            return expression.AND([open_domain, overdue_domain])
-        if negative:
-            return expression.OR([
-                [('state', 'not in', ('not_ready', 'ready', 'picked', 'partial'))],
-                [('scheduled_date', '>=', today)],
-            ])
-        raise UserError(_('Unsupported search on Overdue / Not Done.'))
 
     assigned_by_id = fields.Many2one(
         'res.users',
@@ -287,48 +195,18 @@ class ShahtajDmDelivery(models.Model):
         string='Notes',
         help=(
             'Shared notes (same idea as order booker visit notes). '
-            'Required when marking Shop Closed or Could Not Deliver. '
-            'Shop Closed also requires a photo.'
+            'Required when marking Shop Closed or Could Not Deliver.'
         ),
     )
     shahtaj_processing_locked = fields.Boolean(
         string='Processing Locked',
         compute='_compute_shahtaj_processing_locked',
     )
-    shahtaj_can_edit_schedule = fields.Boolean(
-        string='Can Edit Schedule',
-        compute='_compute_shahtaj_can_edit_schedule',
-    )
 
     @api.depends('state')
     def _compute_shahtaj_processing_locked(self):
         for rec in self:
             rec.shahtaj_processing_locked = rec._shahtaj_is_processing_locked()
-
-    @api.depends(
-        'state',
-        'scheduled_date',
-        'delivery_man_id',
-        'line_ids.qty_picked',
-        'line_ids.qty_delivered',
-    )
-    @api.depends_context('uid')
-    def _compute_shahtaj_can_edit_schedule(self):
-        """Office may reschedule Delivery Day unless leftover stock is still on the van.
-
-        Returned jobs are editable (reschedule reopens a new pick cycle).
-        Fully delivered jobs stay closed.
-        """
-        user = self.env.user
-        is_office = user._shahtaj_can_manage_dm_ops()
-        for rec in self:
-            if rec.state == 'delivered':
-                rec.shahtaj_can_edit_schedule = False
-            elif is_office:
-                # returned has no leftover on van; still go through helper
-                rec.shahtaj_can_edit_schedule = not rec._shahtaj_is_active_loaded_trip_locked()
-            else:
-                rec.shahtaj_can_edit_schedule = not rec._shahtaj_is_processing_locked()
 
     check_in_latitude = fields.Float(string='Last Deliver Latitude', digits=(10, 7))
     check_in_longitude = fields.Float(string='Last Deliver Longitude', digits=(10, 7))
@@ -380,45 +258,6 @@ class ShahtajDmDelivery(models.Model):
         string='Assigned Qty',
         compute='_compute_qty_assigned_total',
         digits='Product Unit of Measure',
-    )
-    qty_picked_total = fields.Float(
-        string='Picked Qty',
-        compute='_compute_shahtaj_load_status',
-        digits='Product Unit of Measure',
-    )
-    qty_delivered_total = fields.Float(
-        string='Delivered Qty',
-        compute='_compute_shahtaj_load_status',
-        digits='Product Unit of Measure',
-    )
-    qty_still_to_pick = fields.Float(
-        string='Still to Pick',
-        compute='_compute_shahtaj_load_status',
-        digits='Product Unit of Measure',
-        help='Assigned qty not yet loaded onto the van.',
-    )
-    shahtaj_load_status = fields.Selection(
-        [
-            ('not_loaded', 'Not Loaded'),
-            ('partial', 'Partially Loaded'),
-            ('full', 'Fully Loaded'),
-        ],
-        string='Load',
-        compute='_compute_shahtaj_load_status',
-        help='How complete the van load is vs assigned qty (independent of Stock state).',
-    )
-    shahtaj_load_label = fields.Char(
-        string='Load Label',
-        compute='_compute_shahtaj_load_status',
-    )
-    shahtaj_apd_summary = fields.Char(
-        string='A / P / D',
-        compute='_compute_shahtaj_load_status',
-        help='Assigned / Picked / Delivered totals for this job.',
-    )
-    shahtaj_delivery_day_lock_reason = fields.Char(
-        string='Delivery Day Lock',
-        compute='_compute_shahtaj_delivery_day_lock_reason',
     )
     is_split_share = fields.Boolean(
         string='Part of Split',
@@ -486,18 +325,10 @@ class ShahtajDmDelivery(models.Model):
         'This sale order is already assigned to this delivery man.',
     )
 
-    @api.depends(
-        'sale_order_id.name', 'partner_id.name', 'delivery_man_id.name',
-        'is_split_share', 'is_walk_in',
-    )
+    @api.depends('sale_order_id.name', 'partner_id.name', 'delivery_man_id.name', 'is_split_share')
     def _compute_display_name(self):
         for rec in self:
-            customer = rec.partner_id.name or '?'
-            order = rec.sale_order_id.name or '?'
-            if rec.is_walk_in:
-                base = f"Walk-in {order} → {customer}"
-            else:
-                base = f"{order} → {customer}"
+            base = f"{rec.sale_order_id.name or '?'} → {rec.partner_id.name or '?'}"
             if rec.is_split_share and rec.delivery_man_id:
                 rec.display_name = f"{base} ({rec.delivery_man_id.name})"
             else:
@@ -507,73 +338,6 @@ class ShahtajDmDelivery(models.Model):
     def _compute_qty_assigned_total(self):
         for rec in self:
             rec.qty_assigned_total = sum(rec.line_ids.mapped('qty_assigned'))
-
-    @api.depends(
-        'state',
-        'line_ids.qty_assigned',
-        'line_ids.qty_picked',
-        'line_ids.qty_delivered',
-    )
-    def _compute_shahtaj_load_status(self):
-        """Load completeness for Dist/WHI (does not change Stock state)."""
-        for rec in self:
-            assigned = sum(rec.line_ids.mapped('qty_assigned'))
-            picked = sum(rec.line_ids.mapped('qty_picked'))
-            delivered = sum(rec.line_ids.mapped('qty_delivered'))
-            still = max(assigned - picked, 0.0)
-            rec.qty_picked_total = picked
-            rec.qty_delivered_total = delivered
-            rec.shahtaj_apd_summary = (
-                f'A {assigned:g} · P {picked:g} · D {delivered:g}'
-            )
-            # Returned / fully delivered: nothing left on the van for this job.
-            if rec.state in ('returned', 'delivered'):
-                rec.qty_still_to_pick = 0.0
-                rec.shahtaj_load_status = 'not_loaded'
-                rec.shahtaj_load_label = (
-                    _('Returned — not on van')
-                    if rec.state == 'returned'
-                    else _('Delivered — not on van')
-                )
-                continue
-            rec.qty_still_to_pick = still
-            if float_is_zero(picked, precision_digits=6):
-                rec.shahtaj_load_status = 'not_loaded'
-                rec.shahtaj_load_label = _('Not loaded')
-            elif (
-                float_is_zero(assigned, precision_digits=6)
-                or float_compare(picked, assigned, precision_digits=6) >= 0
-            ):
-                rec.shahtaj_load_status = 'full'
-                rec.shahtaj_load_label = _(
-                    'Fully loaded (%(picked)g/%(assigned)g)',
-                    picked=picked,
-                    assigned=assigned or picked,
-                )
-            else:
-                rec.shahtaj_load_status = 'partial'
-                rec.shahtaj_load_label = _(
-                    'Partially loaded (%(picked)g/%(assigned)g)',
-                    picked=picked,
-                    assigned=assigned,
-                )
-
-    @api.depends(
-        'state',
-        'scheduled_date',
-        'delivery_man_id',
-        'line_ids.qty_picked',
-        'line_ids.qty_delivered',
-    )
-    def _compute_shahtaj_delivery_day_lock_reason(self):
-        for rec in self:
-            if rec._shahtaj_is_active_loaded_trip_locked():
-                rec.shahtaj_delivery_day_lock_reason = _(
-                    'Locked: leftover stock for this job is still on the van. '
-                    'Return WH or Reset & Retry before changing Delivery Day.'
-                )
-            else:
-                rec.shahtaj_delivery_day_lock_reason = False
 
     @api.depends('sale_order_id.shahtaj_dm_delivery_ids')
     def _compute_is_split_share(self):
@@ -749,6 +513,28 @@ class ShahtajDmDelivery(models.Model):
                     f'<tbody>{"".join(paid_html_rows)}</tbody></table></div>'
                 )
 
+    @api.depends('state', 'line_ids.qty_picked', 'line_ids.qty_delivered')
+    def _compute_delivery_progress(self):
+        for rec in self:
+            if rec.state in ('delivered',):
+                rec.delivery_progress = 'done'
+            elif rec.state in ('partial',):
+                rec.delivery_progress = 'partial'
+            elif rec.state == 'returned':
+                # Returned leftover: done for the day if nothing left to deliver to shop
+                remaining = sum(
+                    max(l.qty_picked - l.qty_delivered, 0.0) for l in rec.line_ids
+                )
+                any_delivered = any(l.qty_delivered > 0 for l in rec.line_ids)
+                if remaining <= 0 and any_delivered:
+                    rec.delivery_progress = 'done'
+                elif any_delivered:
+                    rec.delivery_progress = 'partial'
+                else:
+                    rec.delivery_progress = 'pending'
+            else:
+                rec.delivery_progress = 'pending'
+
     @api.depends(
         'van_location_id',
         'line_ids.qty_ordered',
@@ -852,86 +638,6 @@ class ShahtajDmDelivery(models.Model):
         self.ensure_one()
         return self.state in DM_PROCESSING_STATES
 
-    def _shahtaj_has_leftover_on_van(self):
-        """True when this job still claims undelivered picked qty (paper on-van)."""
-        self.ensure_one()
-        return any(
-            (l.qty_picked or 0.0) - (l.qty_delivered or 0.0) > 1e-6
-            for l in self.line_ids
-        )
-
-    def _shahtaj_is_active_loaded_trip_locked(self):
-        """True when Delivery Day must not change while leftover is on the van.
-
-        Free-van reservation remains **today-only** (separate rule). This lock is
-        about paperwork integrity: Dist cannot move Delivery Day / unlock the job
-        while it still claims van stock — including after End Day or when the
-        calendar day has passed.
-
-        Unlock by Return WH, Reset & Retry (returns leftover first), or when
-        leftover reaches zero (full deliver / reconcile). Returned / Ready /
-        Delivered are not locked here.
-        """
-        self.ensure_one()
-        if self.state not in ('picked', 'partial'):
-            return False
-        return self._shahtaj_has_leftover_on_van()
-
-    def _shahtaj_assert_delivery_day_change_allowed(self, new_date):
-        """Block Delivery Day edits while leftover stock is still on the van.
-
-        Returned jobs may be rescheduled (stock is back in WH). Delivered stays closed.
-        """
-        for rec in self:
-            if not rec._shahtaj_planning_field_changed('scheduled_date', new_date):
-                continue
-            if rec.state == 'delivered':
-                raise UserError(_(
-                    'Cannot change Delivery Day for %(job)s — delivery is already finished.',
-                    job=rec.display_name,
-                ))
-            if rec._shahtaj_is_active_loaded_trip_locked():
-                raise UserError(_(
-                    'Cannot change Delivery Day for %(job)s — leftover stock for this '
-                    'job is still on the van. Return undelivered stock to the warehouse '
-                    '(or Reset & Retry) before rescheduling.',
-                    job=rec.display_name,
-                ))
-
-    @api.model
-    def shahtaj_audit_past_delivery_day_locks(self):
-        """Report past-day loaded jobs that stay locked until Return / Reset.
-
-        Lock is compute-only (leftover on van). Past-day picked/partial with
-        leftover is **expected** to stay locked under the van-leftover rule.
-        """
-        today = fields.Date.context_today(self)
-        past_loaded = self.sudo().search([
-            ('state', 'in', ('picked', 'partial')),
-            ('scheduled_date', '<', today),
-        ])
-        still_locked = past_loaded.filtered(
-            lambda job: job._shahtaj_is_active_loaded_trip_locked()
-        )
-        unlocked_empty = past_loaded - still_locked
-        result = {
-            'today': str(today),
-            'past_loaded_count': len(past_loaded),
-            'still_locked_with_leftover': len(still_locked),
-            'still_locked_ids': still_locked.ids[:50],
-            'unlocked_no_leftover': len(unlocked_empty),
-        }
-        _logger.info(
-            'Shahtaj Delivery Day lock audit: today=%s past_loaded=%s '
-            'still_locked=%s unlocked_no_leftover=%s sample_locked=%s',
-            result['today'],
-            result['past_loaded_count'],
-            result['still_locked_with_leftover'],
-            result['unlocked_no_leftover'],
-            result['still_locked_ids'],
-        )
-        return result
-
     def _shahtaj_planning_field_changed(self, field_name, new_value):
         """True when a distributor planning field would actually change."""
         self.ensure_one()
@@ -956,69 +662,26 @@ class ShahtajDmDelivery(models.Model):
     def write(self, vals):
         planning_vals = DM_DISTRIBUTOR_PLANNING_FIELDS.intersection(vals)
         user = self.env.user
-        is_office_planner = (
+        is_distributor = (
             not self.env.context.get('shahtaj_system_visit_write')
             and not self.env.context.get('shahtaj_skip_planning_log')
-            and user._shahtaj_can_manage_dm_ops()
+            and user.has_group('shahtaj_oil.group_shahtaj_distributor')
             and not user._is_public()
         )
-        # Always enforce Delivery Day lock (Assign / SO / job form), except system visit writes.
-        if (
-            'scheduled_date' in vals
-            and not self.env.context.get('shahtaj_system_visit_write')
-        ):
-            self._shahtaj_assert_delivery_day_change_allowed(vals['scheduled_date'])
-        reopen_returned = self.env['shahtaj.dm.delivery']
-        if (
-            'scheduled_date' in vals
-            and not self.env.context.get('shahtaj_system_visit_write')
-            and not self.env.context.get('shahtaj_skip_returned_reopen')
-        ):
-            reopen_returned = self.filtered(
-                lambda rec: rec.state == 'returned'
-                and rec._shahtaj_planning_field_changed(
-                    'scheduled_date', vals['scheduled_date'],
-                )
-            )
-        if planning_vals and is_office_planner:
-            locked = self.filtered(lambda rec: rec._shahtaj_is_processing_locked())
-            # Reassigning DM while stock is on van stays blocked; Delivery Day
-            # can still move when the active today trip lock is not engaged.
-            if locked and 'delivery_man_id' in planning_vals:
-                raise UserError(_(
-                    'Cannot change delivery man for %(names)s — '
-                    'stock is already picked or delivery is finished. '
-                    'You can still change Delivery Day when the trip is not '
-                    'an active loaded today run.',
-                    names=', '.join(locked.mapped('display_name')),
-                ))
-            # Fully delivered: no planning edits.
-            delivered = self.filtered(lambda rec: rec.state == 'delivered')
-            if delivered and planning_vals:
-                raise UserError(_(
-                    'Cannot change delivery planning for %(names)s — '
-                    'delivery is already finished.',
-                    names=', '.join(delivered.mapped('display_name')),
-                ))
-            # Returned: Delivery Day (and notes/time) allowed to reopen a cycle;
-            # still block DM reassignment until the job is reopened.
-            returned = self.filtered(lambda rec: rec.state == 'returned')
-            if returned and planning_vals:
-                allowed_on_returned = {'scheduled_date', 'scheduled_time', 'notes'}
-                blocked = planning_vals - allowed_on_returned
-                if blocked:
-                    raise UserError(_(
-                        'Returned jobs can only change Delivery Day (or notes). '
-                        'Change the Delivery Day first to reopen the job for a new cycle, '
-                        'then re-assign if needed. (%(names)s)',
-                        names=', '.join(returned.mapped('display_name')),
-                    ))
+        if planning_vals and is_distributor:
             changing = self.filtered(
                 lambda rec: any(
-                    rec._shahtaj_planning_field_changed(fname, vals[fname])
-                    for fname in planning_vals
+                    rec._shahtaj_planning_field_changed(key, vals[key])
+                    for key in planning_vals
                 )
             )
+            locked = changing.filtered(lambda rec: rec._shahtaj_is_processing_locked())
+            if locked:
+                raise UserError(_(
+                    'Cannot change delivery planning for %(names)s — '
+                    'stock is already picked or delivery is finished.',
+                    names=', '.join(locked.mapped('display_name')),
+                ))
             if changing:
                 self.env['shahtaj.activity.log'].log_model_field_changes(
                     changing,
@@ -1028,25 +691,10 @@ class ShahtajDmDelivery(models.Model):
                     field_labels=DM_PLANNING_FIELD_LABELS,
                 )
         res = super().write(vals)
-        if reopen_returned:
-            reopen_returned._shahtaj_reopen_returned_after_reschedule()
         if planning_vals.intersection({'delivery_man_id', 'scheduled_date'}):
-            open_jobs = self.filtered(
-                lambda r: r.state not in ('delivered', 'returned')
-            )
-            open_jobs._ensure_visit_task()
-            # Only Dist/office planning edits — not system pick/sync writes.
-            if is_office_planner:
-                seen = set()
-                for job in open_jobs:
-                    dm = job.delivery_man_id
-                    day = job.scheduled_date
-                    if not dm or not day or (dm.id, day) in seen:
-                        continue
-                    seen.add((dm.id, day))
-                    # Reschedule onto today → stamp free van immediately.
-                    self._shahtaj_apply_free_van_for_day(dm, day)
-                    self._shahtaj_sync_route_after_dist_change(dm, day)
+            self.filtered(
+                lambda r: not r._shahtaj_is_processing_locked()
+            )._ensure_visit_task()
         return res
 
     def _sync_lines_from_sale_order(self):
@@ -1107,9 +755,11 @@ class ShahtajDmDelivery(models.Model):
             if stale_lines:
                 stale_lines.unlink()
 
-    def _compute_dm_state_from_qtys(self):
-        """Stock state from invoice + assigned/pick/deliver qtys (ignores sticky returned)."""
+    def _compute_dm_state(self):
+        """Derive status from invoice + this job's assigned / pick / deliver qtys."""
         self.ensure_one()
+        if self.state == 'returned':
+            return 'returned'
         sale_lines = self._get_delivery_sale_lines()
         if not sale_lines:
             return 'not_ready'
@@ -1144,53 +794,6 @@ class ShahtajDmDelivery(models.Model):
         if any_picked:
             return 'picked'
         return 'ready'
-
-    def _compute_dm_state(self):
-        """Derive status from invoice + this job's assigned / pick / deliver qtys."""
-        self.ensure_one()
-        if self.state == 'returned':
-            return 'returned'
-        return self._compute_dm_state_from_qtys()
-
-    def _shahtaj_reopen_stock_for_retry(self, *, scheduled_date=False):
-        """Reopen stock for another Dist/DM attempt (after return or Dist reset).
-
-        :param scheduled_date: Date to set, ``False`` to leave date unchanged,
-            ``None`` (default via omit) is not used — pass today explicitly when needed.
-        Sets Stock from qtys (Ready / Partial), Stop=Pending.
-        Keeps already-delivered qty; leftover assigned qty can be picked again.
-        """
-        for rec in self:
-            new_state = rec._compute_dm_state_from_qtys()
-            if new_state == 'delivered':
-                continue
-            if new_state == 'returned':
-                new_state = 'ready'
-            vals = {
-                'state': new_state,
-                'field_state': 'pending',
-            }
-            if scheduled_date is not False and rec.scheduled_date != scheduled_date:
-                vals['scheduled_date'] = scheduled_date
-            super(ShahtajDmDelivery, rec).with_context(
-                shahtaj_skip_planning_log=True,
-                shahtaj_skip_returned_reopen=True,
-            ).write(vals)
-            rec._ensure_visit_task()
-            if not any((l.qty_delivered or 0.0) > 0 for l in rec.line_ids):
-                rec._shahtaj_reopen_dm_visit_after_undo()
-            _logger.info(
-                'Shahtaj reopened job %s → %s for retry (day=%s)',
-                rec.display_name, new_state,
-                vals.get('scheduled_date') or rec.scheduled_date,
-            )
-
-    def _shahtaj_reopen_returned_after_reschedule(self):
-        """After Delivery Day change on a returned job, reopen for a new pick cycle."""
-        returned = self.filtered(lambda r: r.state == 'returned')
-        if returned:
-            # Keep the date just written; do not force today.
-            returned._shahtaj_reopen_stock_for_retry(scheduled_date=False)
 
     def _apply_line_assignments(self, line_qty_map):
         """Set qty_assigned on this job from {sale_order_line_id: qty}.
@@ -1294,18 +897,17 @@ class ShahtajDmDelivery(models.Model):
                 rec._ensure_visit_task()
 
     def _shahtaj_stop_for_stock_state(self, stock_state):
-        """Target Stop after stock sync/undo.
+        """Target Stop after stock sync/undo. Only clears stale ``done``.
 
         Returns field_state value to write, or False to leave Stop unchanged
-        (Shop Closed / Could Not Deliver stay as set by the DM while stock is open).
-        Returned-to-WH clears any Heading / Done stop so UI matches finished stock.
+        (Shop Closed / Could Not Deliver stay as set by the DM).
         """
         self.ensure_one()
         any_delivered = any((l.qty_delivered or 0.0) > 0 for l in self.line_ids)
         if stock_state == 'delivered':
             return 'done'
         if stock_state == 'returned':
-            return 'pending'
+            return False
         if self.field_state == 'done' and not any_delivered:
             if stock_state in ('picked', 'partial'):
                 return 'in_transit'
@@ -1322,9 +924,6 @@ class ShahtajDmDelivery(models.Model):
         Task = self.env['shahtaj.visit.task'].sudo()
         today = fields.Date.context_today(self)
         for rec in self:
-            if rec.is_walk_in:
-                # Walk-in cash sales are not shop visit stops.
-                continue
             if rec.state == 'not_ready' or not rec.partner_id or not rec.delivery_man_id:
                 continue
             booker = rec.order_booker_id
@@ -1490,10 +1089,9 @@ class ShahtajDmDelivery(models.Model):
                 'assigned_by_id': assigned_by.id,
                 'assignment_mode': 'manual',
             }
-            # Picked / partial / delivered: keep day frozen while leftover/finished.
-            # Ready / not_ready: Dist may set Delivery Day on assign.
-            # Returned: allow day change so Assign can reopen a new cycle.
-            if not job._shahtaj_is_processing_locked() or job.state == 'returned':
+            # Picked / partial / delivered jobs keep delivery man and day frozen.
+            # Remaining qty can still be assigned (same DM or an extra DM).
+            if not job._shahtaj_is_processing_locked():
                 write_vals['scheduled_date'] = day
                 write_vals['scheduled_time'] = scheduled_time or 0.0
             job.write(write_vals)
@@ -1523,32 +1121,7 @@ class ShahtajDmDelivery(models.Model):
                 line_qty_map[sol.id] = remaining
         job._apply_line_assignments(line_qty_map)
         job._sync_with_sale_order()
-        # If assigned for today and free van already covers need → auto Loaded
-        # (no WH pick). Tomorrow jobs stay Ready until their day.
-        self._shahtaj_apply_free_van_for_day(delivery_man, day)
-        # Dist mid-day assign while DM Left Office → Stock/Stop for plan API.
-        self._shahtaj_sync_route_after_dist_change(delivery_man, day)
         return job
-
-    @api.model
-    def _shahtaj_sync_route_after_dist_change(self, dm, day=None):
-        """If DM already Left Office for day, align Stock/Stop for live Dist changes.
-
-        No new API fields — only updates job Stock/Stop so plan/today returns
-        the same keys with correct values after Dist assign/reschedule.
-        Safe no-op when session is office/ended/missing.
-        """
-        if not dm:
-            return
-        day = day or fields.Date.context_today(self)
-        session = self.env['shahtaj.dm.day.session'].sudo().search([
-            ('delivery_man_id', '=', dm.id),
-            ('session_date', '=', day),
-            ('company_id', '=', self.env.company.id),
-            ('state', '=', 'on_the_way'),
-        ], limit=1)
-        if session:
-            session.action_sync_on_route_stops(include_retry_stops=False)
 
     @api.model
     def action_apply_split_plan(self, sale_order, assignments, assigned_by=None):
@@ -1658,10 +1231,6 @@ class ShahtajDmDelivery(models.Model):
                     existing._apply_line_assignments(lines)
                     existing._sync_with_sale_order()
                     touched |= existing
-                    self._shahtaj_sync_route_after_dist_change(
-                        dm_user,
-                        existing.scheduled_date or block.get('scheduled_date'),
-                    )
                 else:
                     existing.unlink()
                 continue
@@ -1688,14 +1257,6 @@ class ShahtajDmDelivery(models.Model):
         ])
         for job in jobs:
             job._sync_with_sale_order()
-        # Stamp free van onto today's open jobs so Dist Stock matches Load Van.
-        self._shahtaj_apply_free_van_for_day(
-            delivery_man, fields.Date.context_today(self),
-        )
-        # Mid-day Dist jobs while Left Office → Heading on refresh/list.
-        self._shahtaj_sync_route_after_dist_change(
-            delivery_man, fields.Date.context_today(self),
-        )
         return jobs
 
     @api.model
@@ -1791,7 +1352,10 @@ class ShahtajDmDelivery(models.Model):
         if not dm.shahtaj_is_delivery_man:
             raise UserError(_('%(user)s is not a delivery man.', user=dm.display_name))
         if user.shahtaj_is_delivery_man and user.id != dm.id:
-            if not user._shahtaj_can_manage_dm_ops():
+            if not (
+                user.has_group('shahtaj_oil.group_shahtaj_distributor')
+                or user.has_group('shahtaj_oil.group_shahtaj_native_distributor_ui')
+            ):
                 raise AccessError(_('You can only move stock on your own van.'))
         if direction not in ('to_van', 'to_wh'):
             raise UserError(_('Invalid transfer direction.'))
@@ -1872,14 +1436,6 @@ class ShahtajDmDelivery(models.Model):
         for move in picking.move_ids:
             move.quantity = move.product_uom_qty
         picking.with_context(skip_backorder=True, skip_sms=True).button_validate()
-        # Free WH→van often leaves need=0 on Load screen without stamping jobs —
-        # attribute free van onto today's open jobs so Dist Stock shows Loaded.
-        if direction == 'to_van':
-            self._shahtaj_apply_free_van_for_day(dm)
-        else:
-            # Van→WH: keep today's open job paperwork aligned with physical van.
-            # Past-day / closed jobs are left alone (history).
-            self._shahtaj_reconcile_today_jobs_with_van(dm)
         return picking
 
     def _retarget_sale_outgoing_to_van(self, van_location):
@@ -1970,40 +1526,29 @@ class ShahtajDmDelivery(models.Model):
 
     @api.model
     def _shahtaj_today_open_jobs_domain(self, dm, day=None):
-        """Open jobs for Today Load / pick: scheduled for today only.
+        """Open jobs for Today Load: today, unscheduled, or overdue only.
 
-        Overdue and unscheduled jobs are excluded until the distributor
-        reschedules them onto today (same rule as DM plan/today).
+        Excludes future-dated jobs so Still Need matches Confirm Pick.
         """
         day = day or fields.Date.context_today(self)
         return [
             ('delivery_man_id', '=', dm.id),
             ('state', 'in', ('ready', 'picked', 'partial')),
+            '|', '|',
             ('scheduled_date', '=', day),
-        ]
-
-    @api.model
-    def _shahtaj_overdue_open_jobs_domain(self, day=None):
-        """Open jobs past their delivery day (or with no day) for distributor."""
-        day = day or fields.Date.context_today(self)
-        return [
-            ('state', 'in', ('not_ready', 'ready', 'picked', 'partial')),
-            '|',
             ('scheduled_date', '=', False),
             ('scheduled_date', '<', day),
         ]
 
     @api.model
-    def _shahtaj_unattributed_van_qty_map(self, dm, product_ids=None, day=None):
-        """Physical van qty not reserved by today's scheduled open jobs.
+    def _shahtaj_unattributed_van_qty_map(self, dm, product_ids=None):
+        """Physical van qty not already tied to open job lines (picked − delivered).
 
-        Free = on van − (picked − delivered) on open jobs scheduled for *today*
-        only. Past-day (or future) open jobs do not reserve stock for walk-in /
-        van→WH return / Today Load van-cover until the distributor reschedules
-        them to today. Leftover from prior days then counts as free surplus.
+        Leftover from prior days / free van loads can cover today's Still Need
+        without another warehouse pick. Also the only stock allowed for walk-in
+        / free van→WH return while jobs are still open.
         """
         dm.ensure_one()
-        day = day or fields.Date.context_today(self)
         van = dm._shahtaj_get_van_location()
         if not van:
             return {}
@@ -2023,12 +1568,9 @@ class ShahtajDmDelivery(models.Model):
             if row.get('product_id')
         }
         attributed = defaultdict(float)
-        # Only today's schedule reserves van stock. Overdue / future open jobs
-        # release into free until rescheduled onto today.
         open_jobs = self.search([
             ('delivery_man_id', '=', dm.id),
             ('state', 'in', ('ready', 'picked', 'partial')),
-            ('scheduled_date', '=', day),
         ])
         for line in open_jobs.mapped('line_ids'):
             if not line.product_id:
@@ -2048,235 +1590,10 @@ class ShahtajDmDelivery(models.Model):
         }
 
     @api.model
-    def _shahtaj_apply_free_van_for_day(self, dm, day=None):
-        """If *day* is today: stamp free van onto open jobs, then reconcile.
-
-        No-op for tomorrow/future/past days — those must not consume today's
-        free-van reservation. Safe to call after assign, reschedule, or refresh.
-        """
-        if not dm:
-            return 0
-        day = day or fields.Date.context_today(self)
-        today = fields.Date.context_today(self)
-        if day != today:
-            return 0
-        attributed = self._shahtaj_attribute_free_van_to_open_jobs(dm, today)
-        self._shahtaj_reconcile_today_jobs_with_van(dm, today)
-        return attributed
-
-    @api.model
-    def _shahtaj_attribute_free_van_to_open_jobs(self, dm, day=None):
-        """Stamp today's open jobs Loaded when free van already covers still-needed.
-
-        Load Van / app can show need=0 (van cover) while Dist still has qty_picked=0
-        and Stock=Ready. This applies free van onto job lines (FIFO, no WH move)
-        so Dist dashboard and DM job Stock stay in sync.
-
-        Returns number of jobs that received an attribution write.
-        """
-        if self.env.context.get('shahtaj_skip_van_attribute'):
-            return 0
-        if not dm:
-            return 0
-        dm.ensure_one()
-        day = day or fields.Date.context_today(self)
-        deliveries = self.search(
-            self._shahtaj_today_open_jobs_domain(dm, day),
-            order='id',
-        )
-        if not deliveries:
-            return 0
-
-        still_by_product = defaultdict(float)
-        for delivery in deliveries:
-            for line in delivery.line_ids:
-                if not line.product_id:
-                    continue
-                still = max(line.qty_assigned - line.qty_picked, 0.0)
-                if still > 0:
-                    still_by_product[line.product_id.id] += still
-        if not still_by_product:
-            return 0
-
-        free_van = self._shahtaj_unattributed_van_qty_map(
-            dm, set(still_by_product), day=day,
-        )
-        van_apply = {}
-        for pid, still in still_by_product.items():
-            product = self.env['product.product'].browse(pid)
-            rounding = product.uom_id.rounding or 0.01
-            cover = float_round(
-                min(still, free_van.get(pid, 0.0)),
-                precision_rounding=rounding,
-            )
-            if float_compare(cover, 0.0, precision_rounding=rounding) > 0:
-                van_apply[pid] = cover
-        if not van_apply:
-            return 0
-
-        qty_by_delivery, _remaining = self._shahtaj_fifo_allocate_product_qtys(
-            deliveries, van_apply,
-        )
-        touched = 0
-        for delivery_id, qty_map in qty_by_delivery.items():
-            if not qty_map:
-                continue
-            # Skip re-entry if sync/attribute nests (attribute calls sync).
-            self.browse(delivery_id).with_context(
-                shahtaj_skip_van_attribute=True,
-            )._attribute_van_stock_with_qtys(qty_map, reload_form=False)
-            touched += 1
-        return touched
-
-    @api.model
-    def _shahtaj_reconcile_today_jobs_with_van(self, dm, day=None):
-        """Pull today's open job Load back in line with physical van qty.
-
-        Only touches jobs scheduled for *today* in ready/picked/partial.
-        Past-day, unscheduled, returned, and delivered jobs keep their history.
-
-        When physical van qty is below (picked − delivered) claimed by today's
-        jobs, reduce ``qty_picked`` toward ``qty_delivered`` (LIFO by job id —
-        last attributed cleared first). Does not create stock moves; the van
-        move already happened (free return / inventory).
-
-        Returns number of jobs whose lines were adjusted.
-        """
-        if self.env.context.get('shahtaj_skip_van_reconcile'):
-            return 0
-        if not dm:
-            return 0
-        dm.ensure_one()
-        day = day or fields.Date.context_today(self)
-        deliveries = self.search(
-            self._shahtaj_today_open_jobs_domain(dm, day),
-            order='id desc',
-        )
-        if not deliveries:
-            return 0
-
-        van = dm._shahtaj_get_van_location()
-        if not van:
-            return 0
-
-        product_ids = {
-            line.product_id.id
-            for line in deliveries.mapped('line_ids')
-            if line.product_id
-        }
-        if not product_ids:
-            return 0
-
-        Quant = self.env['stock.quant'].sudo()
-        physical = {
-            row['product_id'][0]: float(row.get('quantity') or 0.0)
-            for row in Quant.read_group(
-                [
-                    ('location_id', '=', van.id),
-                    ('product_id', 'in', list(product_ids)),
-                    ('quantity', '!=', 0),
-                ],
-                ['quantity:sum'],
-                ['product_id'],
-            )
-            if row.get('product_id')
-        }
-
-        attributed = defaultdict(float)
-        for line in deliveries.mapped('line_ids'):
-            if not line.product_id:
-                continue
-            left = max((line.qty_picked or 0.0) - (line.qty_delivered or 0.0), 0.0)
-            if left > 0:
-                attributed[line.product_id.id] += left
-
-        deficit = {}
-        Product = self.env['product.product'].sudo()
-        for pid, claimed in attributed.items():
-            product = Product.browse(pid)
-            rounding = (product.uom_id.rounding if product.exists() else None) or 0.01
-            have = physical.get(pid, 0.0)
-            short = float_round(claimed - have, precision_rounding=rounding)
-            if float_compare(short, 0.0, precision_rounding=rounding) > 0:
-                deficit[pid] = short
-        if not deficit:
-            return 0
-
-        touched_ids = set()
-        for delivery in deliveries:
-            if not deficit:
-                break
-            changed = False
-            for line in delivery.line_ids:
-                pid = line.product_id.id if line.product_id else False
-                if not pid or pid not in deficit:
-                    continue
-                product = line.product_id
-                rounding = (product.uom_id.rounding if product else None) or 0.01
-                on_van = max((line.qty_picked or 0.0) - (line.qty_delivered or 0.0), 0.0)
-                if float_compare(on_van, 0.0, precision_rounding=rounding) <= 0:
-                    continue
-                take = float_round(
-                    min(on_van, deficit[pid]),
-                    precision_rounding=rounding,
-                )
-                if float_compare(take, 0.0, precision_rounding=rounding) <= 0:
-                    continue
-                line.qty_picked = float_round(
-                    max((line.qty_picked or 0.0) - take, line.qty_delivered or 0.0),
-                    precision_rounding=rounding,
-                )
-                line.qty_to_pick = max(
-                    (line.qty_assigned or 0.0) - (line.qty_picked or 0.0),
-                    0.0,
-                )
-                line.qty_to_deliver = max(
-                    (line.qty_assigned or 0.0) - (line.qty_delivered or 0.0),
-                    0.0,
-                )
-                left = float_round(
-                    deficit[pid] - take,
-                    precision_rounding=rounding,
-                )
-                if float_compare(left, 0.0, precision_rounding=rounding) <= 0:
-                    deficit.pop(pid, None)
-                else:
-                    deficit[pid] = left
-                changed = True
-            if not changed:
-                continue
-            touched_ids.add(delivery.id)
-            new_state = delivery._compute_dm_state_from_qtys()
-            vals = {'state': new_state}
-            on_van_total = sum(
-                max((l.qty_picked or 0.0) - (l.qty_delivered or 0.0), 0.0)
-                for l in delivery.line_ids
-            )
-            # No stock left on van for this stop → clear Heading / in-transit.
-            if (
-                float_is_zero(on_van_total, precision_digits=6)
-                and delivery.field_state == 'in_transit'
-            ):
-                vals['field_state'] = 'pending'
-            delivery.with_context(
-                shahtaj_skip_van_attribute=True,
-                shahtaj_skip_van_reconcile=True,
-                shahtaj_skip_planning_log=True,
-            ).write(vals)
-            delivery._ensure_visit_task()
-
-        if touched_ids:
-            _logger.info(
-                'Shahtaj van reconcile: adjusted %s today job(s) for DM %s on %s',
-                len(touched_ids), dm.display_name, day,
-            )
-        return len(touched_ids)
-
-    @api.model
     def _shahtaj_assert_van_surplus(self, dm, qty_by_product, purpose):
-        """Block consuming van stock still reserved for *today's* open shop jobs.
+        """Block consuming van stock that is still reserved for open shop jobs.
 
-        Allows surplus only: physical − (picked − delivered on today's schedule).
+        Allows surplus only: physical − (picked − delivered on open jobs).
         """
         dm.ensure_one()
         need = {
@@ -2295,9 +1612,8 @@ class ShahtajDmDelivery(models.Model):
             if float_compare(qty, available, precision_rounding=rounding) > 0:
                 raise UserError(_(
                     'Cannot %(purpose)s %(qty)s of %(product)s — only %(free)s is free on the van. '
-                    'The rest is reserved for today\'s open shop deliveries (picked, not yet delivered). '
-                    'Finish those stops, or return undelivered stock to the warehouse first. '
-                    'Stock from past-day open jobs counts as free unless rescheduled to today.',
+                    'The rest is reserved for open shop deliveries (picked, not yet delivered). '
+                    'Finish those stops, or return undelivered stock to the warehouse first.',
                     purpose=purpose,
                     qty=qty,
                     product=product.display_name if product.exists() else pid,
@@ -2305,518 +1621,50 @@ class ShahtajDmDelivery(models.Model):
                 ))
 
     @api.model
-    def _shahtaj_physical_van_qty_map(self, van_location, product_ids=None):
-        """Live on-hand qty on a van location (stock.quant.quantity)."""
-        if not van_location:
-            return {}
-        domain = [
-            ('location_id', '=', van_location.id),
-            ('quantity', '!=', 0),
-        ]
-        if product_ids is not None:
-            pids = list(product_ids)
-            if not pids:
-                return {}
-            domain.append(('product_id', 'in', pids))
-        rows = self.env['stock.quant'].sudo().read_group(
-            domain,
-            ['quantity:sum'],
-            ['product_id'],
-        )
-        return {
-            row['product_id'][0]: float(row.get('quantity') or 0.0)
-            for row in rows
-            if row.get('product_id')
-        }
+    def _shahtaj_align_dm_jobs_to_sale_delivery(self, sale_order):
+        """When the SO is fully delivered, align open DM jobs to delivered.
 
-    @api.model
-    def _shahtaj_assert_physical_van_qty(self, van_location, qty_by_product, purpose):
-        """Block van outgoing moves when physical on-hand is insufficient.
-
-        Prevents negative van quants from force-validated pickings that only
-        trusted job paper qty (picked − delivered).
-        """
-        need = {
-            int(pid): float(qty or 0.0)
-            for pid, qty in (qty_by_product or {}).items()
-            if float(qty or 0.0) > 0
-        }
-        if not need:
-            return
-        if not van_location:
-            raise UserError(_('Missing van location — cannot %(purpose)s.', purpose=purpose))
-        physical = self._shahtaj_physical_van_qty_map(van_location, set(need))
-        Product = self.env['product.product'].sudo()
-        for pid, qty in need.items():
-            product = Product.browse(pid)
-            rounding = (product.uom_id.rounding if product.exists() else None) or 0.01
-            available = physical.get(pid, 0.0)
-            if float_compare(available, 0.0, precision_rounding=rounding) < 0:
-                available = 0.0
-            if float_compare(qty, available, precision_rounding=rounding) > 0:
-                raise UserError(_(
-                    'Cannot %(purpose)s %(qty)s of %(product)s — van only has %(avail)s. '
-                    'Return / deliver is blocked so warehouse stock stays correct.',
-                    purpose=purpose,
-                    qty=qty,
-                    product=product.display_name if product.exists() else pid,
-                    avail=available,
-                ))
-
-    @api.model
-    def _shahtaj_physical_wh_qty_map(self, wh_location, product_ids=None):
-        """Live free qty on warehouse stock (available_quantity = on-hand − reserved)."""
-        if not wh_location:
-            return {}
-        Quant = self.env['stock.quant'].sudo()
-        domain = [('location_id', '=', wh_location.id)]
-        if product_ids is not None:
-            pids = list(product_ids)
-            if not pids:
-                return {}
-            domain.append(('product_id', 'in', pids))
-        quants = Quant.search(domain)
-        by_pid = defaultdict(float)
-        for quant in quants:
-            by_pid[quant.product_id.id] += float(quant.available_quantity or 0.0)
-        return dict(by_pid)
-
-    @api.model
-    def _shahtaj_physical_wh_onhand_qty_map(self, wh_location, product_ids=None):
-        """Live physical on-hand on warehouse (stock.quant.quantity, includes reserved)."""
-        if not wh_location:
-            return {}
-        domain = [
-            ('location_id', '=', wh_location.id),
-            ('quantity', '!=', 0),
-        ]
-        if product_ids is not None:
-            pids = list(product_ids)
-            if not pids:
-                return {}
-            domain.append(('product_id', 'in', pids))
-        rows = self.env['stock.quant'].sudo().read_group(
-            domain,
-            ['quantity:sum'],
-            ['product_id'],
-        )
-        return {
-            row['product_id'][0]: float(row.get('quantity') or 0.0)
-            for row in rows
-            if row.get('product_id')
-        }
-
-    @api.model
-    def _shahtaj_so_reserved_wh_qty_map(self, sale_order, wh_location, product_ids=None):
-        """Qty already reserved on WH for this sale order's open outgoing moves.
-
-        Mark Delivery may finish this reservation (same order), without treating
-        it as unavailable free stock.
-        """
-        sale_order = sale_order.sudo() if sale_order else sale_order
-        if not sale_order or not sale_order.exists() or not wh_location:
-            return {}
-        pids = set(product_ids) if product_ids is not None else None
-        reserved = defaultdict(float)
-        pickings = sale_order.picking_ids.filtered(
-            lambda p: p.state not in ('done', 'cancel') and p.picking_type_code == 'outgoing'
-        )
-        for move in pickings.move_ids.filtered(lambda m: m.state not in ('done', 'cancel')):
-            product = move.product_id
-            if not product or (pids is not None and product.id not in pids):
-                continue
-            # Prefer move lines still sitting in WH (reservation source).
-            lines = move.move_line_ids.filtered(
-                lambda ml: ml.location_id.id == wh_location.id
-                and ml.state not in ('done', 'cancel')
-            )
-            if lines:
-                for ml in lines:
-                    reserved[product.id] += float(
-                        getattr(ml, 'quantity_product_uom', None)
-                        or ml.quantity
-                        or 0.0
-                    )
-                continue
-            # Fallback: open move still sourced from WH with assigned qty only.
-            if move.location_id.id == wh_location.id:
-                assigned = float(getattr(move, 'quantity', None) or 0.0)
-                if assigned > 0:
-                    reserved[product.id] += assigned
-        return dict(reserved)
-
-    @api.model
-    def _shahtaj_wh_usable_for_sale_order_map(self, sale_order, wh_location, product_ids=None):
-        """WH stock Mark Delivery may use: free + reserved for this same order."""
-        free = self._shahtaj_physical_wh_qty_map(wh_location, product_ids)
-        own = self._shahtaj_so_reserved_wh_qty_map(sale_order, wh_location, product_ids)
-        pids = set(free) | set(own)
-        if product_ids is not None:
-            pids |= set(product_ids)
-        return {
-            pid: float(free.get(pid, 0.0)) + float(own.get(pid, 0.0))
-            for pid in pids
-        }
-
-    @api.model
-    def _shahtaj_assert_physical_wh_qty(self, wh_location, qty_by_product, purpose):
-        """Block WH outgoing moves when free on-hand is insufficient (no negatives)."""
-        need = {
-            int(pid): float(qty or 0.0)
-            for pid, qty in (qty_by_product or {}).items()
-            if float(qty or 0.0) > 0
-        }
-        if not need:
-            return
-        if not wh_location:
-            raise UserError(_('Missing warehouse location — cannot %(purpose)s.', purpose=purpose))
-        physical = self._shahtaj_physical_wh_qty_map(wh_location, set(need))
-        Product = self.env['product.product'].sudo()
-        for pid, qty in need.items():
-            product = Product.browse(pid)
-            rounding = (product.uom_id.rounding if product.exists() else None) or 0.01
-            available = physical.get(pid, 0.0)
-            if float_compare(available, 0.0, precision_rounding=rounding) < 0:
-                available = 0.0
-            if float_compare(qty, available, precision_rounding=rounding) > 0:
-                raise UserError(_(
-                    'Cannot %(purpose)s %(qty)s of %(product)s — warehouse only has %(avail)s free. '
-                    'Blocked so warehouse stock cannot go negative.',
-                    purpose=purpose,
-                    qty=qty,
-                    product=product.display_name if product.exists() else pid,
-                    avail=available,
-                ))
-
-    def shahtaj_check_return_to_warehouse(self):
-        """UI click-check only: whether Return WH is allowed (no stock move).
-
-        Used by the portal so the jobs list stays light — validation runs on click.
-        """
-        self.ensure_one()
-        if self.is_walk_in:
-            return {
-                'ok': False,
-                'message': _(
-                    'Return WH is not used for walk-in jobs. '
-                    'Walk-in stock already left the van at sale time.'
-                ),
-            }
-        if self.state not in ('picked', 'partial'):
-            return {
-                'ok': False,
-                'message': _(
-                    'Return WH is only for Picked or Partial jobs that still have '
-                    'undelivered stock on the van.'
-                ),
-            }
-        if not self.van_location_id:
-            return {
-                'ok': False,
-                'message': _(
-                    'This job has no van location yet. Pick stock onto the van first.'
-                ),
-            }
-
-        physical_need = defaultdict(float)
-        for line in self.line_ids:
-            return_qty = max((line.qty_picked or 0.0) - (line.qty_delivered or 0.0), 0.0)
-            if return_qty <= 0 or not line.product_id:
-                continue
-            physical_need[line.product_id.id] += return_qty
-
-        if not physical_need:
-            return {
-                'ok': False,
-                'message': _(
-                    'Nothing to return — this job has no undelivered leftover on the van.'
-                ),
-            }
-
-        physical = self._shahtaj_physical_van_qty_map(
-            self.van_location_id, set(physical_need),
-        )
-        Product = self.env['product.product'].sudo()
-        short_parts = []
-        for pid, need in physical_need.items():
-            product = Product.browse(pid)
-            rounding = (product.uom_id.rounding if product.exists() else None) or 0.01
-            avail = physical.get(pid, 0.0)
-            if float_compare(avail, 0.0, precision_rounding=rounding) < 0:
-                avail = 0.0
-            if float_compare(need, avail, precision_rounding=rounding) > 0:
-                short_parts.append(_(
-                    '%(product)s: need %(need)s, van has %(avail)s',
-                    product=product.display_name if product.exists() else pid,
-                    need=need,
-                    avail=avail,
-                ))
-        if short_parts:
-            return {
-                'ok': False,
-                'message': _(
-                    'Cannot return to warehouse — van does not have this job’s leftover stock.\n'
-                    '%(details)s\n'
-                    'Return is blocked so warehouse is not increased with fake stock.',
-                    details='\n'.join(short_parts),
-                ),
-            }
-        return {
-            'ok': True,
-            'message': _(
-                'Undelivered leftover for this job will move from the van back to the warehouse.'
-            ),
-        }
-
-    def shahtaj_get_van_claim_snapshot(self):
-        """Portal job View: live leftover vs not-active claim (no list payload).
-
-        Today + picked/partial → leftover is an active van reservation.
-        Overdue / future / unscheduled → leftover is historical; UI should show —.
-        """
-        self.ensure_one()
-        today = fields.Date.context_today(self)
-        open_loaded = self.state in ('picked', 'partial')
-        is_today = bool(self.scheduled_date and self.scheduled_date == today)
-        claim_active = bool(open_loaded and is_today and not self.is_walk_in)
-
-        paper_need = defaultdict(float)
-        line_rows = []
-        for line in self.line_ids:
-            paper = max((line.qty_picked or 0.0) - (line.qty_delivered or 0.0), 0.0)
-            pid = line.product_id.id if line.product_id else False
-            if pid and paper > 0:
-                paper_need[pid] += paper
-            line_rows.append({
-                'line_id': line.id,
-                'product_id': pid,
-                'paper_leftover': paper,
-            })
-
-        physical = {}
-        if claim_active and self.van_location_id and paper_need:
-            physical = self._shahtaj_physical_van_qty_map(
-                self.van_location_id, set(paper_need),
-            )
-
-        lines_out = []
-        mismatch_parts = []
-        for row in line_rows:
-            paper = float(row['paper_leftover'] or 0.0)
-            pid = row['product_id']
-            if not claim_active:
-                lines_out.append({
-                    'line_id': row['line_id'],
-                    'paper_leftover': paper,
-                    'physical_on_van': False,
-                    'display': '—',
-                    'claim_active': False,
-                })
-                continue
-            avail = float(physical.get(pid, 0.0) or 0.0) if pid else 0.0
-            if avail < 0:
-                avail = 0.0
-            lines_out.append({
-                'line_id': row['line_id'],
-                'paper_leftover': paper,
-                'physical_on_van': avail,
-                'display': f'{paper:g}' if paper else '0',
-                'claim_active': True,
-            })
-            if pid and paper > 0:
-                product = self.env['product.product'].sudo().browse(pid)
-                rounding = (product.uom_id.rounding if product.exists() else None) or 0.01
-                if float_compare(paper, avail, precision_rounding=rounding) > 0:
-                    mismatch_parts.append(_(
-                        '%(product)s: job leftover %(paper)s, van has %(avail)s',
-                        product=product.display_name if product.exists() else pid,
-                        paper=paper,
-                        avail=avail,
-                    ))
-
-        banner = ''
-        banner_type = ''
-        if open_loaded and not claim_active and not self.is_walk_in:
-            status = self.schedule_status or 'overdue'
-            if status == 'future':
-                banner = _(
-                    'Not on today’s plan — leftover is not active van stock. '
-                    'Reschedule to today before treating it as on-van.'
-                )
-            elif status == 'unscheduled':
-                banner = _(
-                    'Unscheduled job — leftover is not active van stock until a delivery day is set to today.'
-                )
-            else:
-                banner = _(
-                    'Overdue / not today — leftover is not active van stock. '
-                    'Reschedule to today (or Reset & Retry) to use it on the van again.'
-                )
-            banner_type = 'info'
-        elif claim_active and mismatch_parts:
-            banner = _(
-                'Stock mismatch — this job’s leftover is more than physical van stock.\n'
-                '%(details)s\n'
-                'Return WH is blocked until van stock matches.',
-                details='\n'.join(mismatch_parts),
-            )
-            banner_type = 'warning'
-
-        return {
-            'claim_active': claim_active,
-            'schedule_status': self.schedule_status or '',
-            'lines': lines_out,
-            'banner': banner,
-            'banner_type': banner_type,
-            'mismatch': bool(mismatch_parts),
-        }
-
-    @api.model
-    def _shahtaj_create_walk_in_job(
-        self,
-        sale_order,
-        dm,
-        picking=False,
-        proof_vals=None,
-        notes='',
-        latitude=None,
-        longitude=None,
-    ):
-        """Register a completed Delivery Job for a walk-in van cash sale.
-
-        Walk-ins skip WH pick / shop GPS flow, but distributors still need the
-        stop visible under Delivery Jobs next to shop deliveries.
+        SO truth = sum of order line qty_delivered (any path: DM GPS, Mark Delivery).
+        Multi-DM shares are each marked complete for their assigned qty so jobs
+        do not stay 'picked' with qty_delivered=0 after the SO is done.
         """
         sale_order = sale_order.sudo()
-        dm = dm.sudo()
         if not sale_order or not sale_order.exists():
             return self.browse()
-        if not dm or not dm.shahtaj_is_delivery_man:
-            raise UserError(_('Select a valid delivery man for the walk-in job.'))
-
-        existing = self.sudo().search([
-            ('sale_order_id', '=', sale_order.id),
-            ('delivery_man_id', '=', dm.id),
-        ], limit=1)
-        if existing:
-            return existing
-
-        proof_vals = proof_vals or {}
-        now = fields.Datetime.now()
-        today = fields.Date.context_today(self)
-        van = dm._shahtaj_get_van_location()
-        line_cmds = []
-        for sol in sale_order.order_line.filtered(
-            lambda l: l.product_id and not l.display_type
-        ):
-            qty = sol.product_uom_qty or 0.0
-            if qty <= 0:
-                continue
-            line_cmds.append((0, 0, {
-                'sale_order_line_id': sol.id,
-                'product_id': sol.product_id.id,
-                'product_uom_id': sol.product_uom_id.id,
-                'qty_ordered': qty,
-                'qty_assigned': qty,
-                'qty_to_pick': 0.0,
-                'qty_picked': qty,
-                'qty_to_deliver': 0.0,
-                'qty_delivered': qty,
-            }))
-        if not line_cmds:
-            raise UserError(_('Walk-in order has no deliverable lines.'))
-
-        job = self.sudo().with_context(
-            shahtaj_skip_planning_log=True,
-            tracking_disable=True,
-        ).create({
-            'delivery_man_id': dm.id,
-            'sale_order_id': sale_order.id,
-            'scheduled_date': today,
-            'assignment_mode': 'manual',
-            'assigned_by_id': self.env.user.id,
-            'state': 'delivered',
-            'field_state': 'done',
-            'picked_at': now,
-            'delivered_at': now,
-            'receiver_name': proof_vals.get('receiver_name') or False,
-            'delivery_proof_image': proof_vals.get('delivery_proof_image') or False,
-            'delivery_picking_id': picking.id if picking else False,
-            'van_location_id': van.id if van else False,
-            'notes': (notes or '').strip() or _('Walk-in van cash sale'),
-            'check_in_latitude': latitude if latitude is not None else 0.0,
-            'check_in_longitude': longitude if longitude is not None else 0.0,
-            'gps_verified': True,
-            'line_ids': line_cmds,
-        })
-        return job
-
-    @api.model
-    def _shahtaj_align_dm_jobs_to_sale_delivery(self, sale_order):
-        """Sync open DM jobs with SO qty_delivered (partial or full).
-
-        SO truth = order line qty_delivered (DM GPS or office Mark Delivery).
-        FIFO across jobs per sale order line so office delivery cannot be
-        delivered again by the DM (blocks double handoff).
-
-        Does not move van stock — leftover physical on the van after a WH
-        Mark Delivery stays as free van surplus (walk-in / other use).
-        """
-        sale_order = sale_order.sudo()
-        if not sale_order or not sale_order.exists():
+        storable = sale_order.order_line.filtered(
+            lambda l: l.product_id and l.product_id.type == 'consu' and not l.display_type
+        )
+        if not storable:
+            return self.browse()
+        ordered = sum(storable.mapped('product_uom_qty'))
+        delivered = sum(storable.mapped('qty_delivered'))
+        if float_compare(delivered, ordered, precision_digits=2) < 0:
             return self.browse()
 
         jobs = self.search([
             ('sale_order_id', '=', sale_order.id),
             ('state', 'in', ('not_ready', 'ready', 'picked', 'partial')),
-        ], order='id asc')
+        ])
         if not jobs:
             return jobs
 
-        # sale_line_id → job lines (FIFO by job id)
-        lines_by_sol = defaultdict(list)
+        now = fields.Datetime.now()
         for job in jobs:
             for line in job.line_ids:
-                if line.sale_order_line_id:
-                    lines_by_sol[line.sale_order_line_id.id].append(line)
-
-        touched_jobs = self.browse()
-        for sol in sale_order.order_line.filtered(
-            lambda l: l.product_id and not l.display_type and l.id in lines_by_sol
-        ):
-            credit = float(sol.qty_delivered or 0.0)
-            for line in lines_by_sol[sol.id]:
-                assigned = float(line.qty_assigned or 0.0)
-                take = min(assigned, credit)
-                new_del = max(float(line.qty_delivered or 0.0), take)
-                new_picked = max(float(line.qty_picked or 0.0), new_del)
+                target = line.qty_assigned or 0.0
+                new_picked = max(line.qty_picked or 0.0, target)
                 line.write({
-                    'qty_delivered': new_del,
                     'qty_picked': new_picked,
-                    'qty_to_pick': max(assigned - new_picked, 0.0),
-                    'qty_to_deliver': max(assigned - new_del, 0.0),
+                    'qty_delivered': target,
+                    'qty_to_pick': 0.0,
+                    'qty_to_deliver': 0.0,
                 })
-                credit = max(credit - take, 0.0)
-                touched_jobs |= line.delivery_id
-
-        now = fields.Datetime.now()
-        for job in (touched_jobs or jobs):
-            new_state = job._compute_dm_state_from_qtys()
-            vals = {'state': new_state}
-            if new_state == 'delivered':
-                vals.update({
-                    'field_state': 'done',
-                    'delivered_at': job.delivered_at or now,
-                })
-            elif new_state == 'partial' and job.field_state in (
-                'pending', 'not_attended', 'failed',
-            ):
-                vals['field_state'] = 'in_transit'
-            job.with_context(shahtaj_skip_planning_log=True).write(vals)
-            if new_state == 'delivered':
-                job._ensure_dm_visit_completed()
-            else:
-                job._ensure_visit_task()
+            job.with_context(shahtaj_skip_planning_log=True).write({
+                'state': 'delivered',
+                'field_state': 'done',
+                'delivered_at': job.delivered_at or now,
+            })
+            job._ensure_dm_visit_completed()
         return jobs
 
     @api.model
@@ -2949,16 +1797,6 @@ class ShahtajDmDelivery(models.Model):
         if not move_vals_list:
             raise UserError(_('No products to pick.'))
 
-        # Hard block: never force WH→van when free warehouse qty is short.
-        wh_need = defaultdict(float)
-        for mv in move_vals_list:
-            wh_need[mv['product_id']] += float(mv['product_uom_qty'] or 0.0)
-        self._shahtaj_assert_physical_wh_qty(
-            warehouse.lot_stock_id,
-            wh_need,
-            _('pick stock to van'),
-        )
-
         picking = self._create_stock_picking(
             picking_type=picking_type,
             location_id=warehouse.lot_stock_id,
@@ -3013,14 +1851,6 @@ class ShahtajDmDelivery(models.Model):
                 purpose=purpose,
             ))
 
-    def _require_shop_closed_photo(self):
-        self.ensure_one()
-        if not self.shop_closed_image:
-            raise UserError(_(
-                'Upload a Shop Closed photo first (shop front / closed shutter), '
-                'then try again.'
-            ))
-
     def _assert_can_update_field_state(self):
         self.ensure_one()
         if self.state not in ('picked', 'partial'):
@@ -3038,11 +1868,10 @@ class ShahtajDmDelivery(models.Model):
         return True
 
     def action_field_not_attended(self):
-        """DM: shop closed / no one available — note + photo required."""
+        """DM: shop closed / no one available — note required."""
         self.ensure_one()
         self._assert_can_update_field_state()
         self._require_field_notes(_('the shop was closed / not attended'))
-        self._require_shop_closed_photo()
         self.write({'field_state': 'not_attended'})
         return True
 
@@ -3054,139 +1883,30 @@ class ShahtajDmDelivery(models.Model):
         self.write({'field_state': 'failed'})
         return True
 
-    def _shahtaj_clear_leftover_before_retry(self):
-        """Before Reset & Retry: return physical leftover, or clear paper only.
-
-        If the van still has the job leftover → normal Return WH.
-        If van is empty/short but paperwork still shows leftover → clear paper
-        (qty_picked → qty_delivered) and mark Returned without inventing WH stock.
-        """
-        self.ensure_one()
-        if self.state not in ('picked', 'partial'):
-            return False
-        physical_need = defaultdict(float)
-        has_paper = False
-        for line in self.line_ids:
-            left = max((line.qty_picked or 0.0) - (line.qty_delivered or 0.0), 0.0)
-            if left <= 0:
-                continue
-            has_paper = True
-            if line.product_id:
-                physical_need[line.product_id.id] += left
-        if not has_paper:
-            return False
-
-        can_physical_return = bool(self.van_location_id and physical_need)
-        if can_physical_return:
-            try:
-                self._shahtaj_assert_physical_van_qty(
-                    self.van_location_id,
-                    physical_need,
-                    _('return to warehouse'),
-                )
-            except UserError:
-                can_physical_return = False
-
-        if can_physical_return:
-            self.action_return_to_warehouse()
-            return True
-
-        # Paper-only reconcile — van has nothing to move.
-        for line in self.line_ids:
-            left = max((line.qty_picked or 0.0) - (line.qty_delivered or 0.0), 0.0)
-            if left <= 0:
-                continue
-            line.qty_picked = line.qty_delivered
-            line.qty_to_pick = max((line.qty_assigned or 0.0) - (line.qty_picked or 0.0), 0.0)
-            line.qty_to_deliver = max(
-                (line.qty_assigned or 0.0) - (line.qty_delivered or 0.0), 0.0,
-            )
-        self.write({
-            'state': 'returned',
-            'field_state': 'pending',
-        })
-        self._ensure_visit_task()
-        _logger.info(
-            'Shahtaj reset: cleared paper van leftover on job %s (no physical stock to return)',
-            self.display_name,
-        )
-        return True
-
     def action_field_reset_pending(self):
-        """Distributor override: restart this job so the DM can attempt again.
-
-        - Fully Delivered stays blocked (use Undo Delivery when allowed).
-        - If leftover stock is still on the van (Picked / Partial): return it to WH first.
-        - If van is empty but paper leftover remains: clear paper only, then reopen.
-        - Returned (or just-returned) Stock is reopened to Ready / Partial from qtys.
-        - Stop is cleared to Pending; Delivery Day is set to **today** so the native
-          app shows the job on Today Load again.
-        - Already-delivered qty is kept; only remaining assigned qty can be re-picked.
-        """
+        """Distributor: clear a closed/failed/stale-done stop so DM can try again."""
         self.ensure_one()
-        if not self.env.user._shahtaj_can_manage_dm_ops():
-            raise UserError(_('Only distributors / warehouse can reset a delivery job.'))
-        if self.state == 'delivered':
+        if self.field_state not in ('not_attended', 'failed', 'in_transit', 'done'):
             raise UserError(_(
-                'Cannot reset a fully delivered job. Use Undo Delivery to Shop first '
-                '(when still allowed), or create a new order for extra qty.'
+                'Only Heading to Shop / Shop Closed / Could Not Deliver / Stop Done can be reset.'
             ))
-        if self.state == 'not_ready':
+        if self.state in ('delivered', 'returned'):
+            raise UserError(_('Cannot reset stop on a finished stock job.'))
+        if self.field_state == 'done' and any(
+            (l.qty_delivered or 0.0) > 0 for l in self.line_ids
+        ):
             raise UserError(_(
-                'Cannot reset while waiting for invoice. Post the invoice first.'
+                'Stop Done with delivered qty — use Undo Delivery to Shop first '
+                '(before invoicing).'
             ))
-
-        today = fields.Date.context_today(self)
-        # 1) Clear van leftover before retry: real return if stock exists,
-        #    otherwise paper-only clear (no fake WH inbound).
-        if self.state in ('picked', 'partial'):
-            self._shahtaj_clear_leftover_before_retry()
-
-        # 2) Reopen Returned → Ready/Partial, Stop Pending, day = today (app visibility).
-        if self.state == 'returned':
-            # Guard: nothing left to ship after qtys.
-            preview = self._compute_dm_state_from_qtys()
-            if preview == 'delivered':
-                raise UserError(_(
-                    'Nothing left to retry on %(job)s — assigned qty is already fully delivered.',
-                    job=self.display_name,
-                ))
-            self._shahtaj_reopen_stock_for_retry(scheduled_date=today)
-        else:
-            # Open stock job: clear Stop + put on today's plan for another attempt.
-            vals = {'field_state': 'pending'}
-            if self.scheduled_date != today:
-                vals['scheduled_date'] = today
-            self.with_context(
-                shahtaj_skip_planning_log=True,
-            ).write(vals)
-            self._ensure_visit_task()
-            if not any((l.qty_delivered or 0.0) > 0 for l in self.line_ids):
-                self._shahtaj_reopen_dm_visit_after_undo()
-
-        self.env['shahtaj.activity.log'].log_business(
-            operation='dm.job.reset_retry',
-            name='Delivery job reset for retry',
-            related_record=self,
-            message=_(
-                '%(job)s reset for retry by %(user)s — Stop Pending, day %(day)s, stock %(stock)s.',
-                job=self.display_name,
-                user=self.env.user.name,
-                day=self.scheduled_date or today,
-                stock=self.state,
-            ),
-        )
+        self.with_context(shahtaj_skip_planning_log=True).write({'field_state': 'pending'})
+        self._ensure_visit_task()
         return True
 
     def action_refresh_delivery_status(self):
         """Recompute Stock/Stop/visit task from invoice + line qtys (safe anytime)."""
         self.ensure_one()
         self.sudo()._sync_with_sale_order(ensure_visit_task=True)
-        if self.delivery_man_id:
-            day = self.scheduled_date or fields.Date.context_today(self)
-            self._shahtaj_apply_free_van_for_day(self.delivery_man_id, day)
-            # Recompute this job after van attribution (may have become picked).
-            self.sudo()._sync_with_sale_order(ensure_visit_task=True)
         # Also clear completed DM visits if stock is no longer delivered.
         if not any((l.qty_delivered or 0.0) > 0 for l in self.line_ids):
             self._shahtaj_reopen_dm_visit_after_undo()
@@ -3247,23 +1967,6 @@ class ShahtajDmDelivery(models.Model):
             'delivery_proof_image': image,
         }
 
-    @api.model
-    def _shahtaj_prepare_shop_closed_photo(self, shop_closed_image=None):
-        """Validate shop-closed proof image. Returns vals to write on the job."""
-        if not shop_closed_image:
-            raise UserError(_(
-                'Shop Closed photo is required (shop front / closed shutter).'
-            ))
-        from odoo.addons.shahtaj_oil.api.image_utils import normalize_image_b64
-        image = normalize_image_b64(shop_closed_image) if isinstance(
-            shop_closed_image, str
-        ) else shop_closed_image
-        if not image:
-            raise UserError(_(
-                'Shop Closed photo is required (shop front / closed shutter).'
-            ))
-        return {'shop_closed_image': image}
-
     def _deliver_to_shop_with_qtys(
         self,
         qty_by_line_id,
@@ -3298,7 +2001,6 @@ class ShahtajDmDelivery(models.Model):
 
         move_vals_list = []
         deliver_updates = []
-        physical_need = defaultdict(float)
         for line in self.line_ids:
             qty = float(qty_by_line_id.get(line.id) or 0.0)
             if qty <= 0:
@@ -3322,17 +2024,9 @@ class ShahtajDmDelivery(models.Model):
                 vals['sale_line_id'] = line.sale_order_line_id.id
             move_vals_list.append(vals)
             deliver_updates.append((line, qty))
-            if line.product_id:
-                physical_need[line.product_id.id] += qty
 
         if not move_vals_list:
             raise UserError(_('No products to deliver.'))
-
-        self._shahtaj_assert_physical_van_qty(
-            self.van_location_id,
-            physical_need,
-            _('deliver to shop'),
-        )
 
         picking = self._create_stock_picking(
             picking_type=out_type,
@@ -3406,8 +2100,6 @@ class ShahtajDmDelivery(models.Model):
         warehouse = self._get_warehouse()
         picking_type = warehouse.int_type_id
         move_vals_list = []
-        line_updates = []
-        physical_need = defaultdict(float)
         for line in self.line_ids:
             return_qty = max(line.qty_picked - line.qty_delivered, 0.0)
             if return_qty <= 0:
@@ -3419,18 +2111,12 @@ class ShahtajDmDelivery(models.Model):
                 'location_id': self.van_location_id.id,
                 'location_dest_id': warehouse.lot_stock_id.id,
             })
-            line_updates.append(line)
-            if line.product_id:
-                physical_need[line.product_id.id] += return_qty
+            # Keep qty_delivered; reduce qty_picked to what was actually delivered
+            line.qty_picked = line.qty_delivered
+            line.qty_to_pick = max(line.qty_assigned - line.qty_picked, 0.0)
+            line.qty_to_deliver = max(line.qty_assigned - line.qty_delivered, 0.0)
         if not move_vals_list:
             raise UserError(_('No undelivered van stock to return for this order.'))
-
-        # Block over-return that would create negative van / false WH inbound.
-        self._shahtaj_assert_physical_van_qty(
-            self.van_location_id,
-            physical_need,
-            _('return to warehouse'),
-        )
 
         picking = self._create_stock_picking(
             picking_type=picking_type,
@@ -3445,17 +2131,9 @@ class ShahtajDmDelivery(models.Model):
             move.quantity = move.product_uom_qty
         picking.with_context(skip_backorder=True, skip_sms=True).button_validate()
 
-        # Paperwork only after stock move succeeds.
-        for line in line_updates:
-            line.qty_picked = line.qty_delivered
-            line.qty_to_pick = max(line.qty_assigned - line.qty_picked, 0.0)
-            line.qty_to_deliver = max(line.qty_assigned - line.qty_delivered, 0.0)
-
         self.write({
             'state': 'returned',
             'return_picking_id': picking.id,
-            # Clear Heading to Shop / other stop flags — job is finished at warehouse.
-            'field_state': 'pending',
         })
         self._ensure_visit_task()
         return self._reload_form(
@@ -3498,12 +2176,10 @@ class ShahtajDmDelivery(models.Model):
         Does not touch allocation / pick qty. Blocked after invoicing.
         """
         if not (
-            self.env.user._shahtaj_can_manage_dm_ops()
+            self.env.user.has_group('shahtaj_oil.group_shahtaj_distributor')
             or self.env.user.has_group('base.group_system')
         ):
-            raise UserError(_(
-                'Only distributors, managers, or warehouse incharge can undo a shop delivery.'
-            ))
+            raise UserError(_('Only distributors can undo a shop delivery.'))
 
         for job in self:
             job._shahtaj_undo_delivery_to_shop()

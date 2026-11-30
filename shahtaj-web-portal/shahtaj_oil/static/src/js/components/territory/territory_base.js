@@ -1,37 +1,25 @@
 /** @odoo-module **/
 
-import { Component, useState, onWillStart, onMounted, onWillUnmount, useEffect, useRef, onWillUpdateProps } from "@odoo/owl";
+import { Component, useState, onWillStart, useEffect, useRef,onWillUpdateProps } from "@odoo/owl";
 import { useService } from "@web/core/utils/hooks";
 import { ConfirmModal } from "../confirm_modal";
 import { hasFinancialAccess } from "../../shahtaj_access";
-import { printFilter, printListPdf } from "../../shahtaj_list_export";
-import { filterOptionValue, setScalarFilter } from "../../shahtaj_filter_ui";
 import { applyTerritoryDashboardToState, getTerritoryDashboard } from "./territory_cache";
-import { ensureLeaflet } from "../../shahtaj_leaflet";
-import { RouteFilter } from "./route_filter";
 
 export class TerritoryBase extends Component {
     static props = {
         requestedSubTab: { type: String, optional: true },
         refreshNonce: { type: Number, optional: true },
-        onRefreshSettled: { type: Function, optional: true },
         previousSubTab: { type: String, optional: true },
         onBack: { type: Function, optional: true },
-        requestedShopStatus: { type: String, optional: true },
-        requestedShopRegisteredOn: { type: String, optional: true },
-        requestedShopRegistrar: { type: String, optional: true },
-        requestedOpenShopId: { type: [Number, Boolean], optional: true },
-        requestedOpenShopNonce: { type: Number, optional: true },
     };
-    static components = { ConfirmModal, RouteFilter };
+    static components = { ConfirmModal };
     
     setup() {
         this.orm = useService("orm");
         this.notification = useService("notification");
-        this.action = useService("action");
         this.mapRef = useRef("mapContainer");
-        this.mapInstance = null;
-        this._listFetchToken = 0;
+        this.mapInstance = null; 
         // Universal items per page shared across Zones, Routes, and Shops
         const ITEMS_PER_PAGE = 50;
         this.state = useState({
@@ -42,7 +30,6 @@ export class TerritoryBase extends Component {
             showRouteForm: false,
             showShopForm: false,
             selectedShopDetails: null,
-            isRefreshingShopDetails: false,
             shopImagePreview: { open: false, key: "" },
             shopCategoryEdit: 'credit',
             shopActionMenuId: null,
@@ -61,27 +48,14 @@ export class TerritoryBase extends Component {
 
             shopSearchQuery: '',
             shopFilterCategory: 'all',
-            shopFilterStatus: this.props.requestedShopStatus || 'all',
+            shopFilterStatus: 'all',
             shopFilterVerified: 'all',
-            shopFilterBooker: 'all',
-            shopFilterRegisteredOn: this.props.requestedShopRegisteredOn || '',
-            shopFilterRegistrar: this.props.requestedShopRegistrar || 'all',
+            shopFilterBooker: 'all', 
             shopFilterRoute: 'all',
-            shopFilterRouteName: '',
             routeFilterZone: 'all',  
             bookers: [],
             // Custom Modal State
-            confirmModal: {
-                isOpen: false,
-                title: '',
-                message: '',
-                onConfirm: null,
-                onSecondary: null,
-                confirmLabel: 'OK',
-                cancelLabel: 'Cancel',
-                confirmClass: 'btn btn-danger ms-2 fw-bold px-4',
-                secondaryLabel: '',
-            },
+            confirmModal: { isOpen: false, title: '', message: '', onConfirm: null },
             isLoading: false,
 
             areaForm: { name: '', is_active: true },
@@ -102,7 +76,6 @@ export class TerritoryBase extends Component {
             // --- NEW: Backend Pagination & Loading ---
             itemsPerPage: ITEMS_PER_PAGE,
             isLoadingList: false,
-            isPrintingShops: false,
             searchTimeout: null,
             tableAreas: [],
             tableRoutes: [],
@@ -151,51 +124,17 @@ export class TerritoryBase extends Component {
         onWillStart(async () => {
             await this.fetchDashboardData({ force: false });
             await this.fetchActiveList(); // Force the paginator to run on initial load
-            await this._openRequestedShopDetails(this.props);
-        });
-        this._onShopDetailsVisibility = () => {
-            if (
-                document.visibilityState === 'visible'
-                && this.state.activeSubTab === 'shops'
-                && this.state.selectedShopDetails?.id
-            ) {
-                this.refreshShopDetails({ soft: true, silent: true });
-            }
-        };
-        onMounted(() => {
-            document.addEventListener('visibilitychange', this._onShopDetailsVisibility);
-        });
-        onWillUnmount(() => {
-            document.removeEventListener('visibilitychange', this._onShopDetailsVisibility);
         });
         onWillUpdateProps((nextProps) => {
-            const shopChanged = this._shopNavChanged(nextProps);
-            if (shopChanged) {
-                this._applyShopNav(nextProps);
-                this.state.pagination.shops.page = 1;
-            }
-            const subChanged = nextProps.requestedSubTab && nextProps.requestedSubTab !== this.props.requestedSubTab;
-            if (subChanged) {
+            if (nextProps.requestedSubTab && nextProps.requestedSubTab !== this.props.requestedSubTab) {
                 this.setSubTab(nextProps.requestedSubTab);
-            } else if (shopChanged && this.state.activeSubTab === 'shops') {
-                this.fetchActiveList();
             }
             if (nextProps.refreshNonce !== undefined && nextProps.refreshNonce !== this.props.refreshNonce) {
-                this.reloadFromRefresh().finally(() => {
-                    if (this.props.onRefreshSettled) {
-                        this.props.onRefreshSettled();
-                    }
-                });
-            }
-            const openShopChanged = (nextProps.requestedOpenShopNonce || 0) !== (this.props.requestedOpenShopNonce || 0)
-                && nextProps.requestedOpenShopId;
-            if (openShopChanged) {
-                this._openRequestedShopDetails(nextProps);
+                this.reloadFromRefresh();
             }
         });
 
         useEffect(() => {
-            let cancelled = false;
             if (this.mapInstance) {
                 this.mapInstance.remove();
                 this.mapInstance = null;
@@ -205,26 +144,24 @@ export class TerritoryBase extends Component {
             const shop = this.state.selectedShopDetails;
 
             if (mapEl && shop && shop.partner_latitude && shop.partner_longitude) {
-                ensureLeaflet().then((L) => {
-                    if (cancelled || !mapEl.isConnected) {
-                        return;
-                    }
+                if (typeof L !== 'undefined') {
                     this.mapInstance = L.map(mapEl).setView([shop.partner_latitude, shop.partner_longitude], 16);
+                    
                     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
                         maxZoom: 19,
                         attribution: '© OpenStreetMap'
                     }).addTo(this.mapInstance);
+
                     L.marker([shop.partner_latitude, shop.partner_longitude])
                         .addTo(this.mapInstance)
                         .bindPopup(`<b>${shop.name}</b><br/>${shop.owner_name}`)
                         .openPopup();
-                }).catch((error) => {
-                    console.warn("Leaflet library failed to load.", error);
-                });
+                } else {
+                    console.warn("Leaflet library is missing! Check your __manifest__.py assets.");
+                }
             }
-
+            
             return () => {
-                cancelled = true;
                 if (this.mapInstance) {
                     this.mapInstance.remove();
                     this.mapInstance = null;
@@ -243,185 +180,6 @@ export class TerritoryBase extends Component {
         this.fetchActiveList(); 
     }
 
-    onRouteFilterField(field, ev) {
-        setScalarFilter(this.state, field, ev.target.value);
-        this.onFilterChange("routes");
-    }
-
-    onRouteSearchInput(ev) {
-        this.state.routeSearchQuery = ev.target.value;
-        this.onSearchInput("routes");
-    }
-
-    filterOptionValue(id) {
-        return filterOptionValue(id);
-    }
-
-    clearFilters(listKey) {
-        if (listKey === "areas") {
-            this.state.areaSearchQuery = "";
-            this.state.areaFilterStatus = "all";
-            this.state.pagination.areas.page = 1;
-            this.state.tableAreas = [];
-        } else if (listKey === "routes") {
-            this.state.routeSearchQuery = "";
-            this.state.routeFilterStatus = "all";
-            this.state.routeFilterZone = "all";
-            this.state.pagination.routes.page = 1;
-            this.state.tableRoutes = [];
-        } else if (listKey === "shops") {
-            this.state.shopSearchQuery = "";
-            this.state.shopFilterCategory = "all";
-            this.state.shopFilterStatus = "all";
-            this.state.shopFilterVerified = "all";
-            this.state.shopFilterBooker = "all";
-            this.state.shopFilterRegisteredOn = "";
-            this.state.shopFilterRegistrar = "all";
-            this.state.shopFilterRoute = "all";
-            this.state.shopFilterRouteName = "";
-            this.state.pagination.shops.page = 1;
-            this.state.tableShops = [];
-        } else {
-            return;
-        }
-        this.fetchActiveList();
-    }
-
-    onShopRouteFilterSelect(routeId, routeName) {
-        this.state.shopFilterRoute = routeId || "all";
-        if (!routeId || routeId === "all") {
-            this.state.shopFilterRouteName = "";
-        } else if (routeId === "unassigned") {
-            this.state.shopFilterRouteName = "Unassigned Only";
-        } else {
-            this.state.shopFilterRouteName = routeName || "";
-        }
-        this.onFilterChange("shops");
-    }
-
-    _applyShopNav(props) {
-        this.state.shopFilterStatus = props.requestedShopStatus || 'all';
-        this.state.shopFilterRegisteredOn = props.requestedShopRegisteredOn || '';
-        this.state.shopFilterRegistrar = props.requestedShopRegistrar || 'all';
-    }
-
-    _shopNavChanged(nextProps) {
-        return (nextProps.requestedShopStatus || 'all') !== (this.props.requestedShopStatus || 'all')
-            || (nextProps.requestedShopRegisteredOn || '') !== (this.props.requestedShopRegisteredOn || '')
-            || (nextProps.requestedShopRegistrar || 'all') !== (this.props.requestedShopRegistrar || 'all');
-    }
-
-    _pktDateToUtcBounds(dateStr) {
-        const start = new Date(`${dateStr}T00:00:00+05:00`);
-        const end = new Date(`${dateStr}T23:59:59+05:00`);
-        const toOdooUtc = (d) => d.toISOString().slice(0, 19).replace("T", " ");
-        return { start: toOdooUtc(start), end: toOdooUtc(end) };
-    }
-
-    _shopsListDomain() {
-        const domain = [['is_shahtaj_shop', '=', true], ['active', '=', true]];
-        if (this.state.shopSearchQuery) {
-            domain.push('|', ['name', 'ilike', this.state.shopSearchQuery], ['owner_name', 'ilike', this.state.shopSearchQuery]);
-        }
-        if (this.state.shopFilterCategory !== 'all') {
-            domain.push(['shahtaj_shop_category', '=', this.state.shopFilterCategory]);
-        }
-        if (this.state.shopFilterStatus !== 'all') {
-            domain.push(['shop_approval_state', '=', this.state.shopFilterStatus]);
-        }
-        if (this.state.shopFilterVerified !== 'all') {
-            if (this.state.shopFilterVerified === 'verified') {
-                domain.push(['shahtaj_visit_tag', '=', 'visited']);
-            } else {
-                domain.push(['shahtaj_visit_tag', '!=', 'visited']);
-            }
-        }
-        if (this.state.shopFilterBooker !== 'all') {
-            domain.push(['registered_by_id', '=', parseInt(this.state.shopFilterBooker)]);
-        }
-        if (this.state.shopFilterRoute !== 'all') {
-            if (this.state.shopFilterRoute === 'unassigned') {
-                domain.push(['route_ids', '=', false]);
-            } else {
-                domain.push(['route_ids', 'in', [parseInt(this.state.shopFilterRoute)]]);
-            }
-        }
-        if (this.state.shopFilterRegistrar === 'order_booker') {
-            domain.push(['registered_by_id', '!=', false]);
-            domain.push(['registered_by_id.shahtaj_is_order_booker', '=', true]);
-        }
-        if (this.state.shopFilterRegisteredOn) {
-            const bounds = this._pktDateToUtcBounds(this.state.shopFilterRegisteredOn);
-            domain.push(['create_date', '>=', bounds.start]);
-            domain.push(['create_date', '<=', bounds.end]);
-        }
-        return domain;
-    }
-
-    _lookupName(list, id) {
-        const row = (list || []).find((item) => String(item.id) === String(id));
-        return row ? row.name : "";
-    }
-
-    async printShops() {
-        if (this.state.isPrintingShops) return;
-        this.state.isPrintingShops = true;
-        try {
-            const records = await this.orm.searchRead(
-                "res.partner",
-                this._shopsListDomain(),
-                ["name", "owner_name", "phone", "registered_by_id", "shahtaj_visit_tag", "shahtaj_shop_category", "shop_approval_state", "credit_limit", "outstanding_balance"],
-                { order: "id desc" }
-            );
-            if (!records.length) {
-                this.notification.add("No shops match the current filters.", { type: "warning" });
-                return;
-            }
-            const categoryLabels = { cash: "Cash Only", credit: "Credit Only" };
-            const statusLabels = { approved: "Approved", pending: "Pending Review", rejected: "Rejected" };
-            const verifiedLabels = { verified: "On-site Verified", unverified: "Not Verified" };
-            const routeLabel = this.state.shopFilterRoute === "unassigned"
-                ? "Unassigned Only"
-                : (this.state.shopFilterRouteName || this._lookupName(this.state.routes, this.state.shopFilterRoute));
-            await printListPdf(this.orm, this.action, {
-                title: "Registered Shops",
-                filters: [
-                    printFilter("Search", this.state.shopSearchQuery),
-                    printFilter("Type", categoryLabels[this.state.shopFilterCategory]),
-                    printFilter("Status", statusLabels[this.state.shopFilterStatus]),
-                    printFilter("Verification", verifiedLabels[this.state.shopFilterVerified]),
-                    printFilter("Registered On", this.state.shopFilterRegisteredOn),
-                    printFilter("Registrar", this.state.shopFilterRegistrar === "order_booker" ? "Order bookers" : ""),
-                    printFilter("Order Booker", this._lookupName(this.state.bookers, this.state.shopFilterBooker)),
-                    printFilter("Route", this.state.shopFilterRoute === "all" ? "" : routeLabel),
-                ],
-                columns: ["Shop", "Shop ID", "Owner", "Phone", "Registered By", "Registered By ID", "On-site Verified", "Category", "Status", "Credit Limit", "Outstanding Balance"],
-                rows: records.map((shop) => {
-                    const cash = shop.shahtaj_shop_category === "cash";
-                    const registeredBy = shop.registered_by_id ? shop.registered_by_id[1] : "";
-                    const registeredById = shop.registered_by_id ? shop.registered_by_id[0] : "";
-                    return [
-                        shop.name || "",
-                        shop.id,
-                        shop.owner_name || "N/A",
-                        shop.phone || "N/A",
-                        registeredBy,
-                        registeredById,
-                        shop.shahtaj_visit_tag === "visited" ? "Verified" : "Not Verified",
-                        cash ? "Cash" : "Credit",
-                        (shop.shop_approval_state || "").toUpperCase(),
-                        cash ? "N/A" : `Rs. ${(shop.credit_limit || 0).toLocaleString()}`,
-                        `Rs. ${(shop.outstanding_balance || 0).toLocaleString()}`,
-                    ];
-                }),
-            });
-        } catch (error) {
-            this.notification.add(error?.data?.message || error?.message || "Print failed.", { type: "danger" });
-        } finally {
-            this.state.isPrintingShops = false;
-        }
-    }
-
     changePage(tabName, direction) {
         const pag = this.state.pagination[tabName];
         const newPage = pag.page + direction;
@@ -438,7 +196,6 @@ export class TerritoryBase extends Component {
         const tab = this.state.activeSubTab;
         if (!['areas', 'routes', 'shops'].includes(tab)) return;
 
-        const fetchToken = ++this._listFetchToken;
         this.state.isLoadingList = true;
         try {
             const pag = this.state.pagination[tab];
@@ -466,7 +223,34 @@ export class TerritoryBase extends Component {
                 model = 'res.partner';
                 fields = ["id", "name", "owner_name", "phone", "route_ids", "shahtaj_route_tag", "shop_approval_state", "shahtaj_shop_category", "registered_by_id", "active", "shahtaj_visit_tag"];
                 targetState = 'tableShops';
-                domain = this._shopsListDomain();
+                domain = [['is_shahtaj_shop', '=', true], ['active', '=', true]]; 
+                
+                if (this.state.shopSearchQuery) {
+                    domain.push('|', ['name', 'ilike', this.state.shopSearchQuery], ['owner_name', 'ilike', this.state.shopSearchQuery]);
+                }
+                if (this.state.shopFilterCategory !== 'all') {
+                    domain.push(['shahtaj_shop_category', '=', this.state.shopFilterCategory]);
+                }
+                if (this.state.shopFilterStatus !== 'all') {
+                    domain.push(['shop_approval_state', '=', this.state.shopFilterStatus]);
+                }
+                if (this.state.shopFilterVerified !== 'all') {
+                    if (this.state.shopFilterVerified === 'verified') {
+                        domain.push(['shahtaj_visit_tag', '=', 'visited']);
+                    } else {
+                        domain.push(['shahtaj_visit_tag', '!=', 'visited']);
+                    }
+                }
+                if (this.state.shopFilterBooker !== 'all') {
+                    domain.push(['registered_by_id', '=', parseInt(this.state.shopFilterBooker)]);
+                }
+                if (this.state.shopFilterRoute !== 'all') {
+                    if (this.state.shopFilterRoute === 'unassigned') {
+                        domain.push(['route_ids', '=', false]);
+                    } else {
+                        domain.push(['route_ids', 'in', [parseInt(this.state.shopFilterRoute)]]);
+                    }
+                }
             }
 
             const requests = [
@@ -488,10 +272,6 @@ export class TerritoryBase extends Component {
 
             const [total, records, assignedShops] = await Promise.all(requests);
 
-            if (fetchToken !== this._listFetchToken) {
-                return;
-            }
-
             this.state.pagination[tab].total = total;
             this.state[targetState] = records;
             if (tab === 'routes') {
@@ -501,36 +281,24 @@ export class TerritoryBase extends Component {
         } catch (error) {
             this.notification.add("Failed to fetch data: " + (error.data?.message || error.message), { type: "danger" });
         } finally {
-            if (fetchToken === this._listFetchToken) {
-                this.state.isLoadingList = false;
-            }
+            this.state.isLoadingList = false;
         }
     }
     async refreshData() {
         await this.reloadFromRefresh();
     }
     // Custom Modal Controller
-    showConfirm(title, message, onConfirmCallback, options = {}) {
-        this.state.confirmModal = {
-            isOpen: true,
-            title,
-            message,
-            confirmLabel: options.confirmLabel || 'OK',
-            cancelLabel: options.cancelLabel || 'Cancel',
-            confirmClass: options.confirmClass || 'btn btn-danger ms-2 fw-bold px-4',
-            secondaryLabel: options.secondaryLabel || '',
-            onSecondary: options.onSecondary
-                ? async () => {
-                    this.state.confirmModal.isOpen = false;
-                    await options.onSecondary();
-                }
-                : null,
-            onConfirm: async () => {
-                this.state.confirmModal.isOpen = false;
-                await onConfirmCallback();
-            },
-        };
-    }
+    showConfirm(title, message, onConfirmCallback) {
+     this.state.confirmModal = {
+         isOpen: true,
+         title: title,
+         message: message,
+         onConfirm: async () => {
+             this.state.confirmModal.isOpen = false;
+             await onConfirmCallback();
+         }
+     };
+ }
 
  closeConfirm() {
      this.state.confirmModal.isOpen = false;
@@ -566,27 +334,17 @@ export class TerritoryBase extends Component {
     }
 
     // Custom Modal Controller
-    showConfirm(title, message, onConfirmCallback, options = {}) {
-        this.state.confirmModal = {
-            isOpen: true,
-            title,
-            message,
-            confirmLabel: options.confirmLabel || 'OK',
-            cancelLabel: options.cancelLabel || 'Cancel',
-            confirmClass: options.confirmClass || 'btn btn-danger ms-2 fw-bold px-4',
-            secondaryLabel: options.secondaryLabel || '',
-            onSecondary: options.onSecondary
-                ? async () => {
-                    this.state.confirmModal.isOpen = false;
-                    await options.onSecondary();
-                }
-                : null,
-            onConfirm: async () => {
-                this.state.confirmModal.isOpen = false;
-                await onConfirmCallback();
-            },
-        };
-    }
+    showConfirm(title, message, onConfirmCallback) {
+     this.state.confirmModal = {
+         isOpen: true,
+         title: title,
+         message: message,
+         onConfirm: async () => {
+             this.state.confirmModal.isOpen = false;
+             await onConfirmCallback();
+         }
+     };
+ }
 
  closeConfirm() {
      this.state.confirmModal.isOpen = false;
@@ -1339,14 +1097,6 @@ export class TerritoryBase extends Component {
         this.toggleArchive('res.partner', shop.id, false);
     }
 
-    onShopMenuDisapprove(shop) {
-        this.closeShopActionMenu();
-        if (!shop || !shop.id) {
-            return;
-        }
-        this.confirmRejectShop(shop.id, shop.name, shop.shop_approval_state);
-    }
-
     formatShopRoutes(shop) {
         if (!shop) {
             return 'Unassigned';
@@ -1529,73 +1279,29 @@ export class TerritoryBase extends Component {
         URL.revokeObjectURL(url);
     }
 
-    async _openRequestedShopDetails(props = this.props) {
-        const shopId = props.requestedOpenShopId ? parseInt(props.requestedOpenShopId, 10) : 0;
-        if (!shopId || this.state.activeSubTab !== "shops") {
-            return;
-        }
-        try {
-            await this.viewShopDetails(shopId);
-        } catch (error) {
-            this.notification.add(
-                "Failed to open shop details: " + (error.data?.message || error.message),
-                { type: "danger" },
-            );
-        }
-    }
-
-    async viewShopDetails(shopId, { soft = false } = {}) {
+    async viewShopDetails(shopId) {
         this.closeShopActionMenu();
-        this.state.isRefreshingShopDetails = true;
-        try {
-            const shop = await this.orm.call(
-                "res.partner",
-                "shahtaj_get_shop_detail_snapshot",
-                [shopId],
-                { include_images: !soft },
-            );
-            if (!shop) {
-                this.notification.add(`Shop ID ${shopId} was not found.`, { type: "warning" });
-                return;
-            }
+        const details = await this.orm.read(
+            "res.partner",
+            [shopId],
+            [
+                "id", "name", "owner_name", "phone", "owner_cnic_number", "shop_license_number", "partner_latitude", "partner_longitude",
+                "shahtaj_shop_category", "credit_limit", "legacy_balance", "outstanding_balance",
+                "route_ids", "shahtaj_routes_display", "shahtaj_route_tag", "registered_by_id",
+                "owner_cnic_front", "owner_cnic_back", "owner_photo", "shop_exterior_photo",
+                "shop_approval_state",
+                "shahtaj_field_verified", "shahtaj_field_verified_at", "shahtaj_field_verified_by_id",
+                "shahtaj_visit_tag",
+            ]
+        );
+        if (details.length > 0) {
+            const shop = details[0];
             shop.route_lines = await this._loadShopRouteLines(shop.route_ids || []);
-            if (soft && this.state.selectedShopDetails?.id === shopId) {
-                // Keep already-loaded images; refresh status/financials/GPS.
-                const prev = this.state.selectedShopDetails;
-                this.state.selectedShopDetails = {
-                    ...prev,
-                    ...shop,
-                    owner_cnic_front: shop.owner_cnic_front ?? prev.owner_cnic_front,
-                    owner_cnic_back: shop.owner_cnic_back ?? prev.owner_cnic_back,
-                    owner_photo: shop.owner_photo ?? prev.owner_photo,
-                    shop_exterior_photo: shop.shop_exterior_photo ?? prev.shop_exterior_photo,
-                    route_lines: shop.route_lines,
-                };
-            } else {
-                this.state.selectedShopDetails = shop;
-                this.state.shopRouteSearchQuery = '';
-                this.state.pagination.shopRoutes.page = 1;
-            }
+            this.state.selectedShopDetails = shop;
             this.state.shopCategoryEdit = shop.shahtaj_shop_category || 'credit';
+            this.state.shopRouteSearchQuery = '';
+            this.state.pagination.shopRoutes.page = 1;
             this._syncShopRoutesPagination();
-        } catch (error) {
-            this.notification.add(
-                "Failed to load shop details: " + (error.data?.message || error.message),
-                { type: "danger" },
-            );
-        } finally {
-            this.state.isRefreshingShopDetails = false;
-        }
-    }
-
-    async refreshShopDetails({ soft = false, silent = false } = {}) {
-        if (!this.state.selectedShopDetails?.id || this.state.isRefreshingShopDetails) {
-            return;
-        }
-        const shopId = this.state.selectedShopDetails.id;
-        await this.viewShopDetails(shopId, { soft });
-        if (!silent) {
-            this.notification.add("Shop details refreshed.", { type: "success" });
         }
     }
 
@@ -1623,71 +1329,21 @@ export class TerritoryBase extends Component {
         }
     }
 
-   async approveShop(shopId, invoiceDecision = null) {
+   async approveShop(shopId) {
         this.state.isApprovingShop = true;
         try {
-            const context = { shahtaj_legacy_invoice_silent: true };
-            if (invoiceDecision === 'yes' || invoiceDecision === 'no') {
-                context.shahtaj_legacy_invoice_decision = invoiceDecision;
-            }
-            await this.orm.call(
-                "res.partner",
-                "action_approve_shop",
-                [[shopId]],
-                { context },
-            );
+            await this.orm.call("res.partner", "action_approve_shop", [[shopId]]);
             await this.fetchDashboardData();
             if (this.state.selectedShopDetails && this.state.selectedShopDetails.id === shopId) {
                 await this.viewShopDetails(shopId);
             }
             await this.fetchActiveList();
-            this.notification.add(
-                invoiceDecision === 'yes'
-                    ? "Shop approved and legacy invoice created."
-                    : "Shop approved successfully.",
-                { type: "success" },
-            );
+            this.notification.add("Shop approved successfully.", { type: "success" });
         } catch (error) {
             this.notification.add("Failed to approve shop: " + (error.data?.message || error.message), { type: "danger" });
         } finally {
             this.state.isApprovingShop = false;
         }
-    }
-
-    async confirmApproveShop(shopId) {
-        try {
-            const prompt = await this.orm.call(
-                "res.partner",
-                "shahtaj_shop_needs_legacy_invoice_prompt",
-                [[shopId]],
-            );
-            if (prompt?.needed) {
-                const amount = Number(prompt.amount || 0);
-                const amountLabel = Number.isFinite(amount)
-                    ? amount.toLocaleString(undefined, { maximumFractionDigits: 2 })
-                    : String(prompt.amount || '');
-                this.showConfirm(
-                    "Create Legacy Invoice?",
-                    `This shop has a legacy balance of Rs. ${amountLabel}.\n\nYes: approve and create the opening invoice now.\nNo: approve only (invoice later from Settings).`,
-                    () => this.approveShop(shopId, 'yes'),
-                    {
-                        confirmLabel: 'Yes — Create Invoice',
-                        confirmClass: 'btn btn-primary ms-2 fw-bold px-4',
-                        secondaryLabel: 'No — Approve Only',
-                        onSecondary: () => this.approveShop(shopId, 'no'),
-                        cancelLabel: 'Cancel',
-                    },
-                );
-                return;
-            }
-        } catch (error) {
-            // Fall through to approve without prompt if helper fails.
-            this.notification.add(
-                "Could not check legacy invoice prompt: " + (error.data?.message || error.message),
-                { type: "warning" },
-            );
-        }
-        await this.approveShop(shopId, 'no');
     }
 
     async rejectShop(shopId) {
@@ -1699,58 +1355,38 @@ export class TerritoryBase extends Component {
                 await this.viewShopDetails(shopId);
             }
             await this.fetchActiveList();
-            this.notification.add("Shop disapproved / rejected.", { type: "info" });
+            this.notification.add("Shop application rejected.", { type: "info" });
         } catch (error) {
-            this.notification.add("Failed to disapprove shop: " + (error.data?.message || error.message), { type: "danger" });
+            this.notification.add("Failed to reject shop: " + (error.data?.message || error.message), { type: "danger" });
         } finally {
             this.state.isRejectingShop = false;
         }
     }
 
-    confirmRejectShop(shopId, shopName = '', approvalState = '') {
-        const label = shopName ? `“${shopName}”` : 'this shop';
-        const isApproved = approvalState === 'approved';
-        const title = isApproved ? 'Disapprove Shop?' : 'Reject Shop Application?';
-        const message = isApproved
-            ? `Disapprove ${label}?\n\nThis changes approval status to Rejected.\nPending visit tasks for this shop will be cancelled.\n\nThis does NOT clear GPS or on-site verification.\n\nContinue?`
-            : `Reject registration for ${label}?\n\nThe shop will be marked Rejected and will not be used for schedules/visits until approved again.\nThe order booker can update and resubmit if needed.\n\nThis does NOT clear GPS verification.\n\nContinue?`;
+    confirmRejectShop(shopId) {
         this.showConfirm(
-            title,
-            message,
+            "Reject Shop Application",
+            "Reject this shop registration? The order booker can update and resubmit if needed.",
             () => this.rejectShop(shopId),
-            {
-                confirmLabel: isApproved ? 'Yes — Disapprove' : 'Yes — Reject',
-                cancelLabel: 'Cancel',
-                confirmClass: 'btn btn-danger ms-2 fw-bold px-4',
-            },
         );
     }
 
     approveSelectedShop() {
         if (!this.state.selectedShopDetails) return;
-        this.confirmApproveShop(this.state.selectedShopDetails.id);
+        this.approveShop(this.state.selectedShopDetails.id);
     }
 
     rejectSelectedShop() {
         if (!this.state.selectedShopDetails) return;
-        this.confirmRejectShop(
-            this.state.selectedShopDetails.id,
-            this.state.selectedShopDetails.name,
-            this.state.selectedShopDetails.shop_approval_state,
-        );
+        this.confirmRejectShop(this.state.selectedShopDetails.id);
     }
 
     confirmResetShopVerification(shopId, shopName = '') {
         const label = shopName ? `“${shopName}”` : 'this shop';
         this.showConfirm(
-            'Reset Verification & GPS?',
-            `Reset on-site verification for ${label}?\n\nThis will:\n• Mark the shop as Not Verified\n• Clear GPS latitude/longitude\n• Require the order booker to re-verify and take an exterior photo on the next visit\n\nThis does NOT change approval (Approved/Pending/Rejected stays the same).\n\nContinue?`,
+            'Reset Verification & GPS',
+            `Reset on-site verification for ${label}? GPS coordinates will be cleared. The order booker must re-verify location and capture an exterior photo on the next visit.`,
             () => this.resetShopFieldVerification(shopId),
-            {
-                confirmLabel: 'Yes — Reset GPS',
-                cancelLabel: 'Cancel',
-                confirmClass: 'btn btn-warning ms-2 fw-bold px-4 text-dark',
-            },
         );
     }
 
@@ -1901,12 +1537,6 @@ export class TerritoryBase extends Component {
             this.notification.add("Shop name is required.", { type: "warning" });
             return;
         }
-        const isCreditShop = (this.state.shopForm.shopCategory || 'cash') === 'credit';
-        const creditLimit = parseFloat(this.state.shopForm.creditLimit);
-        if (isCreditShop && !(creditLimit > 0)) {
-            this.notification.add("Credit limit must be greater than 0 for a credit shop.", { type: "warning" });
-            return;
-        }
 
         this.state.isLoading = true;
         
@@ -1921,7 +1551,9 @@ export class TerritoryBase extends Component {
                 phone: phone || false,
                 owner_cnic_number: cnic || false,
                 shop_license_number: this.state.shopForm.shop_license_number || false,
-                credit_limit: isCreditShop ? creditLimit : 0.0,
+                credit_limit: this.state.shopForm.shopCategory === 'credit'
+                    ? (parseFloat(this.state.shopForm.creditLimit) || 0.0)
+                    : 0.0,
                 legacy_balance: parseFloat(this.state.shopForm.legacyBalance) || 0.0,
             };
 

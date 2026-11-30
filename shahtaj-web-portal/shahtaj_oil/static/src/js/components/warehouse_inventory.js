@@ -1,36 +1,18 @@
 /** @odoo-module **/
 
-import { Component, useState, onWillStart, onWillUpdateProps, onWillDestroy } from "@odoo/owl";
+import { Component, useState, onWillStart, onWillUpdateProps } from "@odoo/owl";
 import { useService } from "@web/core/utils/hooks";
 import { ConfirmModal } from "./confirm_modal";
-import {
-    canManageProducts,
-    canMutate,
-    canSee,
-    firstAllowedSub,
-    hasFinancialAccess,
-    loadPortalAccess,
-    openPortalBusy,
-    releaseOwnerPortalBusy,
-    showPrices,
-} from "../shahtaj_access";
-import { filterOptionValue, setFilterField } from "../shahtaj_filter_ui";
-import {
-    queuePortalDmJob,
-    queuePortalOrder,
-    switchPortalTab,
-} from "../shahtaj_portal_nav";
+import { hasFinancialAccess, notifyPortalBusy } from "../shahtaj_access";
 
 export class WarehouseInventory extends Component {
     static props = {
         requestedSubTab: { type: String, optional: true },
-        requestedStockStatus: { type: String, optional: true },
     };
     static components = { ConfirmModal };
     setup() {
         this.orm = useService("orm");
         this.notification = useService("notification");
-        this._listFetchToken = 0;
         // Universal items per page shared across Inventory, Stock, and Taxes
         const ITEMS_PER_PAGE = 50;
         this.state = useState({
@@ -38,22 +20,16 @@ export class WarehouseInventory extends Component {
             previousSubTab: 'inventory',
             
             showWarehouseForm: false,
+            showAdjustmentForm: false,
             showProductAddForm: false,
             showProductDetails: false,
-            showStockOccupation: false,
-            occupationLoading: false,
-            occupation: null,
-            occupationFilters: {
-                section: 'all',
-                search: '',
-            },
-            occupationOpening: false,
             
             // --- NEW: Tax Management States ---
             showTaxForm: false,
             editingTaxId: null,
             taxForm: { name: '', amount: 0.0, active: true },
             warehouseForm: { name: '', type: '', location: '', manager: '' },
+            adjustmentForm: { product_id: '', qty: 0, unit_cost: '' },
             
             productForm: this.getEmptyProductForm(),
             currentProduct: null,
@@ -70,6 +46,7 @@ export class WarehouseInventory extends Component {
             tableInventory: [],
             tableStock: [],
             tableTaxes: [],
+            allActiveProducts: [], // Used strictly for the "Update Stock" dropdown
             archivedProductsList: [],
             archivedTaxesList: [],
             pagination: {
@@ -79,7 +56,7 @@ export class WarehouseInventory extends Component {
             },
             filters: {
                 inventory: { search: '', sort: 'default' },
-                management: { search: '', status: this.props.requestedStockStatus || 'all' },
+                management: { search: '', status: 'all' },
                 taxes: { search: '' }
             },
         });
@@ -92,35 +69,21 @@ export class WarehouseInventory extends Component {
         };
         this.debouncedFetchActiveList = this.debounceSearch(() => this.fetchActiveList(), 400);
 
-        onWillDestroy(() => releaseOwnerPortalBusy(this));
         onWillStart(async () => {
-            await loadPortalAccess();
             this.state.activeSubTab = this._normalizeSubTab(this.state.activeSubTab);
-            const extras = [];
-            if (canMutate() && hasFinancialAccess()) {
-                extras.push(this.loadSaleTaxes());
+            if (hasFinancialAccess()) {
+                await this.loadSaleTaxes();
             }
-            if (canManageProducts()) {
-                extras.push(this.loadVendors());
-            }
-            if (canMutate()) {
-                extras.push(this.loadArchivedData());
-            }
-            await Promise.all(extras);
+            await Promise.all([
+                this.loadDropdownData(),
+                this.loadVendors(),
+                this.loadArchivedData(),
+            ]);
             await this.fetchActiveList();
         });
         onWillUpdateProps((nextProps) => {
-            const status = nextProps.requestedStockStatus || 'all';
-            const statusChanged = status !== (this.props.requestedStockStatus || 'all');
-            if (statusChanged) {
-                this.state.filters.management.status = status;
-                this.state.pagination.management.page = 1;
-            }
-            const subChanged = nextProps.requestedSubTab && nextProps.requestedSubTab !== this.state.activeSubTab;
-            if (subChanged) {
+            if (nextProps.requestedSubTab && nextProps.requestedSubTab !== this.state.activeSubTab) {
                 this.setSubTab(nextProps.requestedSubTab);
-            } else if (statusChanged && this.state.activeSubTab === 'management') {
-                this.fetchActiveList();
             }
         });
 
@@ -137,77 +100,6 @@ export class WarehouseInventory extends Component {
         this.fetchActiveList(); 
     }
 
-    onFilterField(listKey, field, ev) {
-        setFilterField(this.state, listKey, field, ev.target.value);
-        this.onFilterChange(listKey);
-    }
-
-    onProductVendorChange(ev, formTarget) {
-        const value = ev.target.value;
-        if (formTarget === "edit" && this.state.currentProduct) {
-            this.state.currentProduct.vendor_id = value;
-        } else if (formTarget === "new") {
-            this.state.productForm.vendor_id = value;
-        }
-    }
-
-    filterOptionValue(id) {
-        return filterOptionValue(id);
-    }
-
-    _ensureVendorInDropdown(vendorId, vendorName) {
-        if (!vendorId) {
-            return;
-        }
-        const id = parseInt(String(vendorId), 10);
-        if (!id) {
-            return;
-        }
-        if (!this.state.allVendors.some((v) => v.id === id)) {
-            this.state.allVendors = [
-                ...this.state.allVendors,
-                { id, name: vendorName || `Vendor #${id}` },
-            ];
-        }
-    }
-
-    _vendorIdFromProduct(product) {
-        const raw = product.shahtaj_vendor_id;
-        if (Array.isArray(raw) && raw.length > 0) {
-            return filterOptionValue(raw[0]);
-        }
-        if (typeof raw === "number") {
-            return filterOptionValue(raw);
-        }
-        if (typeof raw === "string" && raw) {
-            return raw;
-        }
-        return "";
-    }
-
-    clearFilters(listKey) {
-        const defaults = {
-            inventory: { search: "", sort: "default" },
-            management: { search: "", status: "all" },
-            taxes: { search: "" },
-        };
-        if (!defaults[listKey]) {
-            return;
-        }
-        this.state.filters[listKey] = { ...defaults[listKey] };
-        if (this.state.pagination[listKey]) {
-            this.state.pagination[listKey].page = 1;
-        }
-        if (listKey === "inventory") {
-            this.state.tableInventory = [];
-        } else if (listKey === "management") {
-            this.state.tableStock = [];
-        } else if (listKey === "taxes") {
-            this.state.tableTaxes = [];
-        }
-        this.fetchActiveList();
-    }
-
     changePage(tabName, direction) {
         const pag = this.state.pagination[tabName];
         const newPage = pag.page + direction;
@@ -220,6 +112,15 @@ export class WarehouseInventory extends Component {
     }
 
     // --- DATA FETCHERS ---
+    async loadDropdownData() {
+        // Lightweight lookup specifically for the "Add Stock" modal dropdown
+        this.state.allActiveProducts = await this.orm.searchRead(
+            "product.template", 
+            [['sale_ok', '=', true], ['active', '=', true], ['default_code', '!=', 'SHAHTAJ-LEGACY']], 
+            ["id", "name", "qty_available"]
+        );
+    }
+
     async loadVendors() {
         try {
             this.state.allVendors = await this.orm.searchRead(
@@ -243,14 +144,14 @@ export class WarehouseInventory extends Component {
 
     get archivedProducts() { return this.state.archivedProductsList; }
     get archivedTaxes() { return this.state.archivedTaxesList; }
+    get activeInventory() { return this.state.allActiveProducts; }
 
     async fetchActiveList() {
         const tab = this.state.activeSubTab;
         if (!['inventory', 'management', 'taxes'].includes(tab)) return;
 
-        const fetchToken = ++this._listFetchToken;
         this.state.isLoadingList = true;
-        const endBusy = openPortalBusy(this);
+        notifyPortalBusy(true);
         try {
             const pag = this.state.pagination[tab];
             const filters = this.state.filters[tab];
@@ -290,10 +191,6 @@ export class WarehouseInventory extends Component {
                 this.orm.searchRead(model, domain, fields, { limit: pag.limit, offset: (pag.page - 1) * pag.limit, order: order })
             ]);
 
-            if (fetchToken !== this._listFetchToken) {
-                return;
-            }
-
             this.state.pagination[tab].total = total;
             
             if (tab === 'inventory' || tab === 'management') {
@@ -304,10 +201,8 @@ export class WarehouseInventory extends Component {
         } catch (error) {
             this.notification.add("Failed to fetch list: " + (error.data?.message || error.message), { type: "danger" });
         } finally {
-            endBusy();
-            if (fetchToken === this._listFetchToken) {
-                this.state.isLoadingList = false;
-            }
+            this.state.isLoadingList = false;
+            notifyPortalBusy(false);
         }
     }
     
@@ -315,42 +210,11 @@ export class WarehouseInventory extends Component {
         return hasFinancialAccess();
     }
 
-    get canMutate() {
-        return canMutate();
-    }
-
-    get showPrices() {
-        return showPrices();
-    }
-
-    get canManageProducts() {
-        return canManageProducts();
-    }
-
-    formatStockQty(value) {
-        return (Number(value) || 0).toLocaleString(undefined, {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2,
-        });
-    }
-
-    get productListColspan() {
-        let columns = 2;
-        if (this.showPrices) {
-            columns += 1;
-        }
-        if (this.canManageProducts) {
-            columns += 1;
-        }
-        return columns;
-    }
-
     _normalizeSubTab(tabName) {
-        const tab = tabName || "management";
-        if (canSee("warehouse", tab)) {
-            return tab;
+        if (!hasFinancialAccess() && ['inventory', 'taxes', 'archive'].includes(tabName)) {
+            return 'management';
         }
-        return firstAllowedSub("warehouse") || "management";
+        return tabName || 'management';
     }
    
     // --- Modal & Archive Handlers ---
@@ -371,9 +235,6 @@ export class WarehouseInventory extends Component {
     }
 
     toggleArchive(model, id, makeActive) {
-        if (model === "product.template" && !this.canManageProducts) {
-            return;
-        }
         if (makeActive) {
             this.executeToggleArchive(model, id, makeActive);
         } else {
@@ -390,6 +251,7 @@ export class WarehouseInventory extends Component {
         try {
             await this.orm.write(model, [id], { active: makeActive });
             await Promise.all([
+                this.loadDropdownData(),
                 this.loadArchivedData(),
                 this.fetchActiveList()
             ]);
@@ -474,17 +336,13 @@ export class WarehouseInventory extends Component {
     async refreshData() {
         this.state.isLoading = true;
         try {
-            const extras = [this.fetchActiveList()];
-            if (canMutate() && hasFinancialAccess()) {
-                extras.push(this.loadSaleTaxes());
-            }
-            if (this.canManageProducts) {
-                extras.push(this.loadVendors());
-            }
-            if (canMutate()) {
-                extras.push(this.loadArchivedData());
-            }
-            await Promise.all(extras);
+            if (hasFinancialAccess()) await this.loadSaleTaxes();
+            await Promise.all([
+                this.loadDropdownData(),
+                this.loadVendors(),
+                this.loadArchivedData(),
+                this.fetchActiveList()
+            ]);
         } finally {
             this.state.isLoading = false;
         }
@@ -492,262 +350,12 @@ export class WarehouseInventory extends Component {
 
     resetForms() {
         this.state.showWarehouseForm = false;
+        this.state.showAdjustmentForm = false;
         this.state.showProductAddForm = false;
         this.state.showProductDetails = false;
         this.state.showTaxForm = false;
-        this.state.showStockOccupation = false;
-        this.state.occupation = null;
-        this.state.occupationFilters = { section: 'all', search: '' };
         this.state.currentProduct = null;
         this.state.editingTaxId = null;
-    }
-
-    async openStockOccupation(item) {
-        if (!item?.id) {
-            return;
-        }
-        this.state.showStockOccupation = true;
-        this.state.occupationLoading = true;
-        this.state.occupation = null;
-        this.state.occupationFilters = { section: 'all', search: '' };
-        try {
-            const data = await this.orm.call(
-                "product.template",
-                "shahtaj_stock_occupation",
-                [[item.id]],
-            );
-            this.state.occupation = data;
-        } catch (error) {
-            this.notification.add(
-                error?.data?.message || error?.message || "Failed to load stock occupation.",
-                { type: "danger" },
-            );
-            this.state.showStockOccupation = false;
-        } finally {
-            this.state.occupationLoading = false;
-        }
-    }
-
-    closeStockOccupation() {
-        this.state.showStockOccupation = false;
-        this.state.occupation = null;
-        this.state.occupationLoading = false;
-        this.state.occupationFilters = { section: 'all', search: '' };
-    }
-
-    onOccupationSearchInput(ev) {
-        this.state.occupationFilters.search = ev.target.value || '';
-    }
-
-    onOccupationSectionChange(ev) {
-        this.state.occupationFilters.section = ev.target.value || 'all';
-    }
-
-    clearOccupationFilters() {
-        this.state.occupationFilters = { section: 'all', search: '' };
-    }
-
-    _occupationSearchMatch(...parts) {
-        const q = (this.state.occupationFilters.search || '').trim().toLowerCase();
-        if (!q) {
-            return true;
-        }
-        return parts.some((part) => String(part || '').toLowerCase().includes(q));
-    }
-
-    get occupationSection() {
-        return this.state.occupationFilters.section || 'all';
-    }
-
-    get filteredOccupationOrders() {
-        const rows = this.state.occupation?.orders || [];
-        return rows.filter((row) => this._occupationSearchMatch(
-            row.order_name, row.shop, row.is_walk_in ? 'walk-in customer' : '',
-        ));
-    }
-
-    get filteredOccupationCarts() {
-        const rows = this.state.occupation?.carts || [];
-        return rows.filter((row) => this._occupationSearchMatch(
-            row.booker, row.shop, 'cart', 'visit',
-        ));
-    }
-
-    get filteredOccupationJobs() {
-        const rows = this.state.occupation?.jobs || [];
-        return rows.filter((row) => this._occupationSearchMatch(
-            row.job_name, row.order_name, row.shop, row.dm_name, row.state, row.job_id,
-        ));
-    }
-
-    get filteredOccupationVans() {
-        const rows = this.state.occupation?.vans || [];
-        return rows.filter((row) => this._occupationSearchMatch(
-            row.dm_name, row.van_location, 'van', 'free',
-        ));
-    }
-
-    showOccupationOrders() {
-        const section = this.occupationSection;
-        return section === 'all' || section === 'orders';
-    }
-
-    showOccupationCarts() {
-        const section = this.occupationSection;
-        return section === 'all' || section === 'carts';
-    }
-
-    showOccupationWarehouse() {
-        const section = this.occupationSection;
-        return section === 'all' || section === 'warehouse';
-    }
-
-    showOccupationVans() {
-        const section = this.occupationSection;
-        return section === 'all' || section === 'vans';
-    }
-
-    showOccupationJobs() {
-        const section = this.occupationSection;
-        return section === 'all' || section === 'jobs';
-    }
-
-    get canOpenOccupationOrder() {
-        return canSee("operations", "orders");
-    }
-
-    get canOpenOccupationJob() {
-        return canSee("operations", "deliveries", "jobs");
-    }
-
-    get occupationUom() {
-        return this.state.occupation?.uom || "";
-    }
-
-    get occupationUomLabel() {
-        return this.occupationUom || "product units";
-    }
-
-    occupationJobStateLabel(state) {
-        const map = {
-            not_ready: "Not ready",
-            ready: "Ready",
-            picked: "Picked",
-            partial: "Partial",
-            delivered: "Delivered",
-            returned: "Returned",
-        };
-        return map[state] || state || "—";
-    }
-
-    occupationJobLabel(row) {
-        if (!row) {
-            return "—";
-        }
-        if (row.job_name) {
-            return row.job_name;
-        }
-        return row.job_id ? `#${row.job_id}` : "—";
-    }
-
-    async openOccupationOrderInPortal(orderId) {
-        if (!orderId || this.state.occupationOpening) {
-            return;
-        }
-        if (!this.canOpenOccupationOrder) {
-            this.notification.add("You do not have access to Live Orders.", { type: "warning" });
-            return;
-        }
-        this.state.occupationOpening = true;
-        try {
-            const orders = await this.orm.searchRead(
-                "sale.order",
-                [["id", "=", orderId]],
-                [
-                    "name", "partner_id", "user_id", "date_order", "amount_total",
-                    "amount_tax", "state", "order_line", "invoice_status", "shahtaj_is_walk_in",
-                ],
-            );
-            if (!orders.length) {
-                this.notification.add("Sales order not found.", { type: "warning" });
-                return;
-            }
-            const o = orders[0];
-            const lines = o.order_line.length
-                ? await this.orm.searchRead(
-                    "sale.order.line",
-                    [["order_id", "=", o.id]],
-                    ["product_uom_qty", "qty_delivered"],
-                )
-                : [];
-            const totalOrd = lines.reduce((sum, line) => sum + line.product_uom_qty, 0);
-            const totalDel = lines.reduce((sum, line) => sum + line.qty_delivered, 0);
-            let status = "Draft";
-            if (o.state === "sale") {
-                status = o.invoice_status === "invoiced" ? "Invoiced" : "To Invoice";
-            } else if (o.state === "done") {
-                status = "Delivered";
-            } else if (o.state === "cancel") {
-                status = "Cancelled";
-            }
-            const orderDate = o.date_order ? String(o.date_order).split(" ")[0] : "";
-            queuePortalOrder({
-                odoo_id: o.id,
-                id: o.name,
-                shop: o.partner_id ? o.partner_id[1] : "Unknown",
-                partner_id: o.partner_id,
-                booker: o.user_id ? o.user_id[1] : "Unknown",
-                date: orderDate || "Unknown",
-                items: o.order_line.length,
-                total: `Rs. ${(o.amount_total || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}`,
-                tax: `Rs. ${(o.amount_tax || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}`,
-                status,
-                invoice_status: o.invoice_status,
-                isWalkIn: !!o.shahtaj_is_walk_in,
-                is_fully_delivered: totalOrd > 0 && totalDel >= totalOrd,
-                line_ids: o.order_line,
-                lines: [],
-            });
-            // Clear day filter so TZ/day mismatch does not hide the opened order in the list.
-            switchPortalTab({
-                tab: "operations",
-                subTab: "orders",
-                forceBusy: true,
-                orderDate: "",
-            });
-        } catch (error) {
-            this.notification.add(
-                "Failed to open order: " + (error.data?.message || error.message),
-                { type: "danger" },
-            );
-        } finally {
-            this.state.occupationOpening = false;
-        }
-    }
-
-    openOccupationJobInPortal(jobId) {
-        if (!jobId || this.state.occupationOpening) {
-            return;
-        }
-        if (!this.canOpenOccupationJob) {
-            this.notification.add("You do not have access to Delivery Jobs.", { type: "warning" });
-            return;
-        }
-        this.state.occupationOpening = true;
-        try {
-            queuePortalDmJob({ id: jobId });
-            switchPortalTab({
-                tab: "operations",
-                subTab: "deliveries",
-                deliveriesSubTab: "jobs",
-                forceBusy: true,
-                dmDate: "",
-                dmFieldState: "all",
-                dmState: "all",
-            });
-        } finally {
-            this.state.occupationOpening = false;
-        }
     }
 
     // --- NEW: Tax Management Handlers ---
@@ -864,6 +472,7 @@ export class WarehouseInventory extends Component {
                 createdVariantId = createdId;
             }
 
+            await this.loadDropdownData();
             await this.fetchActiveList();
             await this.refreshData();
             this.state.showProductAddForm = false;
@@ -902,17 +511,47 @@ export class WarehouseInventory extends Component {
         }));
     }
 
-    viewProductDetails(product) {
-        if (!this.canManageProducts) {
-            return;
+    get selectedProductStock() {
+        if (!this.state.adjustmentForm.product_id) return 0;
+        // FIXED: Point this to the new lightweight dropdown array
+        const prod = this.state.allActiveProducts.find(p => p.id == this.state.adjustmentForm.product_id);
+        return prod ? prod.qty_available : 0;
+    }
+    // Stock Update Logic
+    async saveAdjustment() {
+        const pid = parseInt(this.state.adjustmentForm.product_id);
+        const qty = parseFloat(this.state.adjustmentForm.qty);
+        const unitCost = this.state.adjustmentForm.unit_cost && parseFloat(this.state.adjustmentForm.unit_cost) > 0
+            ? parseFloat(this.state.adjustmentForm.unit_cost)
+            : null;
+        
+        if (pid && qty > 0) {
+            await this.orm.call("product.template", "action_shahtaj_add_on_hand_qty", [[pid], qty, unitCost]);
+            // Refresh dropdown and table
+            await this.loadDropdownData();
+            await this.fetchActiveList();
+            await this.refreshData();
         }
+        this.notification.add(`Successfully added ${qty} units to the product stock.`, { type: "success" });
+        
+        this.state.showAdjustmentForm = false;
+        this.state.adjustmentForm = { product_id: '', qty: 0, unit_cost: '' };
+    }
+
+    viewProductDetails(product) {
         let currentTaxId = "";
         if (product.taxes_id && product.taxes_id.length > 0) {
             currentTaxId = product.taxes_id[0].toString();
         }
-        const currentVendorId = this._vendorIdFromProduct(product);
-        this._ensureVendorInDropdown(currentVendorId, product.shahtaj_vendor_name);
-
+        let currentVendorId = "";
+        if (Array.isArray(product.shahtaj_vendor_id) && product.shahtaj_vendor_id.length > 0) {
+            currentVendorId = product.shahtaj_vendor_id[0].toString();
+        } else if (typeof product.shahtaj_vendor_id === 'number') {
+            currentVendorId = product.shahtaj_vendor_id.toString();
+        } else if (typeof product.shahtaj_vendor_id === 'string' && product.shahtaj_vendor_id) {
+            currentVendorId = product.shahtaj_vendor_id;
+        }
+        
         this.state.currentProduct = {
             ...product,
             tax_id: currentTaxId,
