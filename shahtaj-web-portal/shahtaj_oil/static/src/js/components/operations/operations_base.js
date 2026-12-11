@@ -133,7 +133,7 @@ export class OperationsBase extends Component {
             saleProducts: [],
             showSaleOrderForm: false,
             saleOrderForm: this._emptySaleOrderForm(),
-            ordersSubTab: 'live', // 'live' | 'verification'
+            ordersSubTab: 'live', // 'live' | 'verification' | 'approval_history'
             shopSnapshotOpen: false,
             verificationCount: 0,
             isApprovingOrder: false,
@@ -173,7 +173,7 @@ export class OperationsBase extends Component {
             isPrintingList: false,
             searchTimeout: null,
             
-            tableDeliveries: [], tableCheckins: [], tableOrders: [], tableVerification: [], tableSchedules: [], tableTargets: [],
+            tableDeliveries: [], tableCheckins: [], tableOrders: [], tableVerification: [], tableApprovalHistory: [], tableSchedules: [], tableTargets: [],
             lookupBookers: [], lookupFieldUsers: [], lookupTargetTypes: [],
             
             pagination: {
@@ -186,6 +186,7 @@ export class OperationsBase extends Component {
                                 checkins: { page: 1, limit: ITEMS_PER_PAGE, total: 0 },
                 orders: { page: 1, limit: ITEMS_PER_PAGE, total: 0 },
                 verification: { page: 1, limit: ITEMS_PER_PAGE, total: 0 },
+                approval_history: { page: 1, limit: ITEMS_PER_PAGE, total: 0 },
                 schedules: { page: 1, limit: ITEMS_PER_PAGE, total: 0 },
                 targets: { page: 1, limit: ITEMS_PER_PAGE, total: 0 },
             },
@@ -199,6 +200,7 @@ export class OperationsBase extends Component {
                                 checkins: this._defaultCheckinFilters(),
                 orders: this._defaultOrdersFilters(),
                 verification: { search: '', booker: 'all', reason: 'all' },
+                approval_history: { search: '', booker: 'all', reason: 'all', result: 'all' },
                 schedules: { booker: 'all', date: '' },
                 targets: { booker: 'all', type: 'all' },
             },
@@ -240,7 +242,7 @@ export class OperationsBase extends Component {
             if (!canSee("operations", "deliveries", this.state.deliveriesSubTab)) {
                 this.state.deliveriesSubTab = defaultDeliveriesSub();
             }
-            if (!canMutate() && this.state.ordersSubTab === "verification") {
+            if (!canMutate() && (this.state.ordersSubTab === "verification" || this.state.ordersSubTab === "approval_history")) {
                 this.state.ordersSubTab = "live";
             }
             // Catalogs are large on production; do not block Live Orders on them.
@@ -366,7 +368,29 @@ export class OperationsBase extends Component {
             date_order: this.todayStr,
             lines: [this._emptySaleOrderLine()],
             removed_line_ids: [],
+            fromVerification: false,
         };
+    }
+
+    /** Dist/Manager with approve access may edit Needs Verification quotations. */
+    canEditVerificationOrder(row) {
+        if (!canApproveOrders() || !row || !row.odoo_id) {
+            return false;
+        }
+        if (row.status !== "Needs Verification") {
+            return false;
+        }
+        return ["draft", "sent"].includes(row.orderState) || !row.orderState;
+    }
+
+    canEditSaleOrder(row) {
+        if (!row) {
+            return false;
+        }
+        if (row.status === "Draft" && canResetOrderToDraft()) {
+            return true;
+        }
+        return this.canEditVerificationOrder(row);
     }
     // --- UNIVERSAL PAGINATION HANDLERS ---
     onSearchInput(ev, tabName) {
@@ -1283,6 +1307,27 @@ export class OperationsBase extends Component {
         record.paymentTerms = snap.payment_term_id ? snap.payment_term_id[1] : 'Immediate';
         record.approvalState = snap.shahtaj_approval_state || record.approvalState || 'none';
         record.verificationLabel = this._verificationLabel(record.approvalState);
+        if (snap.shahtaj_verified_by_id) {
+            record.verifiedBy = snap.shahtaj_verified_by_id[1] || '';
+        }
+        if (snap.shahtaj_verified_at !== undefined) {
+            record.verifiedAt = snap.shahtaj_verified_at || '';
+        }
+        if (snap.shahtaj_rejection_reason !== undefined) {
+            record.rejectionReason = snap.shahtaj_rejection_reason || '';
+        }
+        if (snap.shahtaj_approval_reason_discount !== undefined) {
+            record.needsDiscount = !!snap.shahtaj_approval_reason_discount;
+        }
+        if (snap.shahtaj_approval_reason_credit !== undefined) {
+            record.needsCredit = !!snap.shahtaj_approval_reason_credit;
+        }
+        if (snap.shahtaj_approval_reasons_display !== undefined) {
+            record.approvalReasons = snap.shahtaj_approval_reasons_display || '';
+        }
+        if (snap.shahtaj_discount_reasons !== undefined) {
+            record.discountReasons = snap.shahtaj_discount_reasons || '';
+        }
     }
 
     async _enrichCheckinRows(records) {
@@ -1554,8 +1599,32 @@ export class OperationsBase extends Component {
             hasPostedInvoice: false,
             draftInvoiceId: false,
             invoiceIds: o.invoice_ids || [],
+            verifiedBy: o.shahtaj_verified_by_id ? o.shahtaj_verified_by_id[1] : '',
+            verifiedAt: o.shahtaj_verified_at || '',
+            rejectionReason: o.shahtaj_rejection_reason || '',
             is_fully_delivered: totalOrd > 0 && totalDel >= totalOrd, line_ids: o.order_line, lines: []
         };
+    }
+
+    _formatVerifiedAt(value) {
+        if (!value) {
+            return '';
+        }
+        try {
+            const dt = typeof value === 'string' ? new Date(value.replace(' ', 'T') + 'Z') : new Date(value);
+            if (Number.isNaN(dt.getTime())) {
+                return String(value);
+            }
+            return dt.toLocaleString(undefined, {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+            });
+        } catch (_err) {
+            return String(value);
+        }
     }
 
     _dispatchOrderStillOpen(row) {
@@ -1660,9 +1729,12 @@ export class OperationsBase extends Component {
         let order = 'id desc';
         let context = null;
 
-        if (tab === 'deliveries' || tab === 'dispatch' || tab === 'orders' || tab === 'verification') {
+        if (tab === 'deliveries' || tab === 'dispatch' || tab === 'orders' || tab === 'verification' || tab === 'approval_history') {
             model = 'sale.order';
-            targetState = tab === 'deliveries' ? 'tableDeliveries' : (tab === 'dispatch' ? 'tableDispatch' : (tab === 'verification' ? 'tableVerification' : 'tableOrders'));
+            targetState = tab === 'deliveries' ? 'tableDeliveries'
+                : (tab === 'dispatch' ? 'tableDispatch'
+                : (tab === 'verification' ? 'tableVerification'
+                : (tab === 'approval_history' ? 'tableApprovalHistory' : 'tableOrders')));
             fields = ["name", "partner_id", "user_id", "date_order", "amount_total", "amount_tax", "amount_untaxed", "state", "order_line", "invoice_status", "invoice_ids", "shahtaj_is_walk_in"];
             if (tab === 'dispatch') {
                 fields.push("shahtaj_delivery_status", "shahtaj_qty_to_deliver", "shahtaj_dm_delivery_count");
@@ -1672,6 +1744,7 @@ export class OperationsBase extends Component {
                     "shahtaj_approval_state", "shahtaj_approval_reason_discount", "shahtaj_approval_reason_credit",
                     "shahtaj_approval_reasons_display", "shahtaj_catalog_amount_total", "shahtaj_total_discount_amount",
                     "shahtaj_discount_reasons",
+                    "shahtaj_verified_by_id", "shahtaj_verified_at", "shahtaj_rejection_reason",
                 );
             }
             if (tab === 'orders' && filters.walkIn) {
@@ -1703,16 +1776,28 @@ export class OperationsBase extends Component {
                 domain.push(['shahtaj_approval_state', '=', 'to_approve']);
                 domain.push(['state', 'in', ['draft', 'sent']]);
             }
+            if (tab === 'approval_history') {
+                if (filters.result === 'approved') {
+                    domain.push(['shahtaj_approval_state', '=', 'approved']);
+                } else if (filters.result === 'rejected') {
+                    domain.push(['shahtaj_approval_state', '=', 'rejected']);
+                } else {
+                    domain.push(['shahtaj_approval_state', 'in', ['approved', 'rejected']]);
+                }
+                order = 'shahtaj_verified_at desc, id desc';
+            }
             if (tab === 'orders') {
                 domain.push(['shahtaj_approval_state', '!=', 'to_approve']);
             }
             if (filters.search) domain.push('|', '|', ['name', 'ilike', filters.search], ['partner_id.name', 'ilike', filters.search], ['user_id.name', 'ilike', filters.search]);
-            if ((tab === 'orders' || tab === 'verification') && filters.booker && filters.booker !== 'all') domain.push(['user_id', '=', parseInt(filters.booker)]);
+            if ((tab === 'orders' || tab === 'verification' || tab === 'approval_history') && filters.booker && filters.booker !== 'all') {
+                domain.push(['user_id', '=', parseInt(filters.booker)]);
+            }
             if (tab === 'orders') {
                 if (filters.dateFrom) domain.push(['date_order', '>=', this._pktDateToUtcBounds(filters.dateFrom).start]);
                 if (filters.dateTo) domain.push(['date_order', '<=', this._pktDateToUtcBounds(filters.dateTo).end]);
             }
-            if (tab === 'verification' && filters.reason && filters.reason !== 'all') {
+            if ((tab === 'verification' || tab === 'approval_history') && filters.reason && filters.reason !== 'all') {
                 if (filters.reason === 'discount') domain.push(['shahtaj_approval_reason_discount', '=', true]);
                 if (filters.reason === 'credit') domain.push(['shahtaj_approval_reason_credit', '=', true]);
                 if (filters.reason === 'both') {
@@ -1855,6 +1940,7 @@ export class OperationsBase extends Component {
         let tab = this.state.activeSubTab;
         if (tab === 'performance') tab = this.state.perfSubTab;
         if (tab === 'orders' && this.state.ordersSubTab === 'verification') tab = 'verification';
+        if (tab === 'orders' && this.state.ordersSubTab === 'approval_history') tab = 'approval_history';
         if (tab === 'deliveries') {
             if (this.state.deliveriesSubTab === 'jobs') tab = 'dm_jobs';
             else if (this.state.deliveriesSubTab === 'sessions') tab = 'sessions';
@@ -1892,7 +1978,7 @@ export class OperationsBase extends Component {
             const queryKwargs = {
                 limit: pag.limit,
                 offset: (pag.page - 1) * pag.limit,
-                order: "id desc",
+                order: listQuery.order || "id desc",
             };
             // Schedules/targets: include deactivated rows for distributor visibility.
             if (tab === 'schedules' || tab === 'targets') {
@@ -1952,7 +2038,7 @@ export class OperationsBase extends Component {
             }
 
             // 3. MAP RESULTS
-            if (tab === 'deliveries' || tab === 'dispatch' || tab === 'orders' || tab === 'verification') {
+            if (tab === 'deliveries' || tab === 'dispatch' || tab === 'orders' || tab === 'verification' || tab === 'approval_history') {
                 const orderIds = records.map(o => o.id);
                 const [lines, invoiceFlags, dispatchExtras] = await Promise.all([
                     orderIds.length ? this.orm.searchRead("sale.order.line", [["order_id", "in", orderIds]], ["order_id", "product_uom_qty", "qty_delivered"]) : Promise.resolve([]),
@@ -4042,6 +4128,7 @@ export class OperationsBase extends Component {
             checkins: this._emptyCheckinFilters(),
             orders: this._emptyOrdersFilters(),
             verification: { search: '', booker: 'all', reason: 'all' },
+            approval_history: { search: '', booker: 'all', reason: 'all', result: 'all' },
             schedules: { booker: 'all', date: '' },
             targets: { booker: 'all', type: 'all' },
         };
@@ -4059,6 +4146,7 @@ export class OperationsBase extends Component {
             checkins: 'tableCheckins',
             orders: 'tableOrders',
             verification: 'tableVerification',
+            approval_history: 'tableApprovalHistory',
             schedules: 'tableSchedules',
             targets: 'tableTargets',
         };
@@ -4140,7 +4228,7 @@ export class OperationsBase extends Component {
             this.state.filters.orders.dateFrom = date;
             this.state.filters.orders.dateTo = date;
             this.state.pagination.orders.page = 1;
-            if (!alreadyFetched && this.state.activeSubTab === 'orders' && this.state.ordersSubTab !== 'verification') {
+            if (!alreadyFetched && this.state.activeSubTab === 'orders' && this.state.ordersSubTab === 'live') {
                 this.fetchActiveList();
             }
         }
@@ -4177,7 +4265,7 @@ export class OperationsBase extends Component {
     }
 
     setOrdersSubTab(tabName) {
-        if (tabName === "verification" && !canMutate()) {
+        if ((tabName === "verification" || tabName === "approval_history") && !canMutate()) {
             return;
         }
         this.state.ordersSubTab = tabName;
@@ -4266,10 +4354,45 @@ export class OperationsBase extends Component {
                         "shahtaj_shop_past_discount_total", "shahtaj_shop_past_discount_count",
                         "shahtaj_shop_last_discount_date", "shahtaj_shop_last_discount_amount",
                         "payment_term_id", "shahtaj_approval_state",
+                        "shahtaj_approval_reason_discount", "shahtaj_approval_reason_credit",
+                        "shahtaj_approval_reasons_display", "shahtaj_discount_reasons",
+                        "shahtaj_verified_by_id", "shahtaj_verified_at", "shahtaj_rejection_reason",
+                        "shahtaj_catalog_amount_total", "shahtaj_total_discount_amount",
+                        "amount_total", "amount_tax", "state",
                     ]
                 );
                 if (snaps && snaps.length) {
-                    this._applyShopSnapshot(snaps[0]);
+                    const snap = snaps[0];
+                    this._applyShopSnapshot(snap);
+                    if (snap.amount_total != null) {
+                        this.state.selectedOrder.total = this._formatRs(snap.amount_total);
+                        this.state.selectedOrder.rawAmount = snap.amount_total || 0;
+                    }
+                    if (snap.amount_tax != null) {
+                        this.state.selectedOrder.tax = this._formatRs(snap.amount_tax);
+                    }
+                    if (snap.shahtaj_catalog_amount_total != null) {
+                        this.state.selectedOrder.catalogTotal = this._formatRs(snap.shahtaj_catalog_amount_total);
+                        this.state.selectedOrder.rawCatalogTotal = snap.shahtaj_catalog_amount_total || 0;
+                    }
+                    if (snap.shahtaj_total_discount_amount != null) {
+                        this.state.selectedOrder.discountAmount = this._formatRs(snap.shahtaj_total_discount_amount);
+                        this.state.selectedOrder.rawDiscountAmount = snap.shahtaj_total_discount_amount || 0;
+                    }
+                    if (snap.state) {
+                        this.state.selectedOrder.orderState = snap.state;
+                        if (snap.shahtaj_approval_state === 'to_approve') {
+                            this.state.selectedOrder.status = 'Needs Verification';
+                        } else if (snap.shahtaj_approval_state === 'rejected') {
+                            this.state.selectedOrder.status = 'Rejected';
+                        } else if (snap.state === 'sale') {
+                            this.state.selectedOrder.status = this.state.selectedOrder.invoice_status === 'invoiced'
+                                ? 'Invoiced'
+                                : 'To Invoice';
+                        } else if (snap.state === 'draft' || snap.state === 'sent') {
+                            this.state.selectedOrder.status = 'Draft';
+                        }
+                    }
                 }
             } catch (error) {
                 this.notification.add("Could not load shop snapshot: " + (error.data?.message || error.message), { type: "warning" });
@@ -4293,9 +4416,19 @@ export class OperationsBase extends Component {
         await this.loadSaleOrderCatalog();
     }
 
-    closeSaleOrderForm() {
+    closeSaleOrderForm(options = {}) {
+        const reopen = options.reopen !== false;
+        const fromVerification = !!(this.state.saleOrderForm && this.state.saleOrderForm.fromVerification);
+        const editedId = this.state.saleOrderForm && this.state.saleOrderForm.order_id;
         this.state.showSaleOrderForm = false;
         this.state.saleOrderForm = this._emptySaleOrderForm();
+        // X / cancel during verification edit: return to that order on Needs Verification.
+        if (reopen && fromVerification && editedId) {
+            this.state.ordersSubTab = "verification";
+            this._reopenOrderAfterEdit(editedId, { fromVerification: true }).catch(() => {
+                this.fetchActiveList();
+            });
+        }
     }
 
     saleOrderShopOptions() {
@@ -4430,7 +4563,14 @@ export class OperationsBase extends Component {
                 orderLines.push(lineVals);
             }
             if (form.order_id) {
-                if (!canResetOrderToDraft()) {
+                const fromVerification = !!form.fromVerification;
+                // Draft edit: Dist/Manager. Verification edit: approve access.
+                if (fromVerification) {
+                    if (!canApproveOrders()) {
+                        this.notification.add("Only an order approver can edit a verification order.", { type: "warning" });
+                        return;
+                    }
+                } else if (!canResetOrderToDraft()) {
                     this.notification.add("Only a distributor or manager can edit a draft order.", { type: "warning" });
                     return;
                 }
@@ -4461,13 +4601,16 @@ export class OperationsBase extends Component {
                     }
                 }
                 const editedId = form.order_id;
-                this.closeSaleOrderForm();
-                await this.fetchActiveList();
-                const fresh = (this.state.tableOrders || []).find((row) => row.odoo_id === editedId);
-                if (fresh) {
-                    await this.viewOrder(fresh);
+                this.closeSaleOrderForm({ reopen: false });
+                await this._reopenOrderAfterEdit(editedId, { fromVerification });
+                if (fromVerification) {
+                    this.notification.add(
+                        "Order updated. Original verification reasons stay until you Approve or Reject.",
+                        { type: "success" },
+                    );
+                } else {
+                    this.notification.add("Sales order updated.", { type: "success" });
                 }
-                this.notification.add("Sales order updated.", { type: "success" });
                 return;
             }
             await this.orm.create("sale.order", [{
@@ -4476,7 +4619,7 @@ export class OperationsBase extends Component {
                 origin: "Distributor Portal",
                 order_line: orderLines.map((lineVals) => [0, 0, lineVals]),
             }]);
-            this.closeSaleOrderForm();
+            this.closeSaleOrderForm({ reopen: false });
             await this.fetchActiveList();
             this.notification.add("Sales order created successfully.", { type: "success" });
         } catch (error) {
@@ -4506,7 +4649,12 @@ export class OperationsBase extends Component {
     }
 
     async openEditSaleOrder(order) {
-        if (!canResetOrderToDraft() || !order || order.status !== "Draft") return;
+        if (!this.canEditSaleOrder(order)) {
+            this.notification.add("You cannot edit this order.", { type: "warning" });
+            return;
+        }
+        const fromVerification = order.status === "Needs Verification"
+            || this.state.ordersSubTab === "verification";
         try {
             await this.loadSaleOrderCatalog();
             await this.ensureCatalogData();
@@ -4540,11 +4688,39 @@ export class OperationsBase extends Component {
                 date_order: order.date && order.date !== "Unknown" ? order.date : this.todayStr,
                 lines: formLines.length ? formLines : [this._emptySaleOrderLine()],
                 removed_line_ids: [],
+                fromVerification,
             };
             this.state.showSaleOrderForm = true;
         } catch (error) {
             this.notification.add("Failed to open the order for editing: " + (error.data?.message || error.message), { type: "danger" });
         }
+    }
+
+    async _reopenOrderAfterEdit(orderId, { fromVerification = false } = {}) {
+        const fields = [
+            "name", "partner_id", "user_id", "date_order", "amount_total", "amount_tax",
+            "state", "order_line", "invoice_status", "invoice_ids", "shahtaj_is_walk_in",
+            "shahtaj_approval_state", "shahtaj_approval_reason_discount", "shahtaj_approval_reason_credit",
+            "shahtaj_approval_reasons_display", "shahtaj_catalog_amount_total", "shahtaj_total_discount_amount",
+            "shahtaj_discount_reasons", "shahtaj_verified_by_id", "shahtaj_verified_at",
+            "shahtaj_rejection_reason", "shahtaj_shop_category", "shahtaj_shop_credit_limit",
+            "shahtaj_shop_outstanding", "shahtaj_shop_credit_remaining", "shahtaj_shop_credit_shortfall",
+            "shahtaj_shop_past_discount_count",
+        ];
+        const rows = await this.orm.read("sale.order", [orderId], fields);
+        if (!rows || !rows.length) {
+            return null;
+        }
+        const mapped = this._mapSaleOrderRow(rows[0], []);
+        mapped.line_ids = rows[0].order_line || [];
+        mapped.lines = [];
+        // Dist verification edits keep the order in the queue with frozen entry reasons.
+        if (fromVerification) {
+            this.state.ordersSubTab = "verification";
+        }
+        await this.fetchActiveList();
+        await this.viewOrder(mapped);
+        return mapped;
     }
 
     requestResetOrderToDraft(row) {
@@ -4665,7 +4841,10 @@ export class OperationsBase extends Component {
                 this._openCreditOverride(this.state.selectedOrder);
                 return;
             }
-            this.notification.add("Order approved and confirmed.", { type: "success" });
+            this.notification.add(
+                "Order approved and confirmed. Verified by you — the order left the verification queue and is on Live Orders.",
+                { type: "success" },
+            );
             this.state.selectedOrder = null;
             await this.fetchActiveList();
         } catch (error) {

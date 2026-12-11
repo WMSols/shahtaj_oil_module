@@ -1188,13 +1188,23 @@ class SaleOrder(models.Model):
         self.env['shahtaj.visit.target']._recompute_for_orders(self)
 
     def _shahtaj_sync_approval_state_from_lines(self):
-        """Keep verification status aligned with discounts and credit on draft field orders."""
+        """Keep verification status aligned with discounts and credit on draft field orders.
+
+        Once an order is already in the verification queue (``to_approve``), the entry
+        reasons (discount / credit) and queue status stay frozen until Dist Approves or
+        Rejects — Dist line edits must not clear or rewrite why it entered verification.
+        New drafts and visits that are not yet queued still recompute normally.
+        """
         for order in self:
             if order.state not in ('draft', 'sent'):
                 continue
-            if not order.shahtaj_visit_id:
-                continue
             if order.shahtaj_approval_state in ('approved', 'rejected'):
+                continue
+            # Entry reasons stay until Approve / Reject — do not recalculate on edits.
+            if order.shahtaj_approval_state == 'to_approve':
+                continue
+            # Field visit orders (or other drafts that still need initial classification).
+            if not order.shahtaj_visit_id:
                 continue
             vals = order._shahtaj_field_order_approval_vals()
             write_vals = {}
