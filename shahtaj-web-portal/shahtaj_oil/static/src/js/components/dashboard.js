@@ -90,6 +90,8 @@ export class ShahtajDashboard extends Component {
                 totalBookers: 0,
                 onlineBookers: 0,
                 todayCheckins: 0,
+                todayObCheckins: 0,
+                todayDmCheckins: 0,
                 todayOrders: 0,
                 todayDeliveries: 0,
                 todayInTransit: 0,
@@ -310,6 +312,8 @@ export class ShahtajDashboard extends Component {
             const payload = Object.assign({}, next);
             if (opsDate !== this.state.opsDate) {
                 delete payload.todayCheckins;
+                delete payload.todayObCheckins;
+                delete payload.todayDmCheckins;
                 delete payload.todayOrders;
                 delete payload.todayDeliveries;
                 delete payload.dmJobsToday;
@@ -325,19 +329,17 @@ export class ShahtajDashboard extends Component {
                 delete payload.stillOwed;
                 delete payload.cashTrend;
             }
-            if (this.canSeeCard("checkins")) {
-                delete payload.todayCheckins;
-            }
             Object.assign(this.state.kpis, payload);
-            if (this.canSeeCard("checkins") && opsDate === this.state.opsDate) {
-                const bounds = this._pktDateToUtcBounds(opsDate);
-                const shopVisits = await this.orm.searchCount("shahtaj.gps.attempt", [
-                    ["create_date", ">=", bounds.start],
-                    ["create_date", "<=", bounds.end],
-                ]);
-                if (token === this._kpiLoadToken && opsDate === this.state.opsDate) {
-                    this.state.kpis.todayCheckins = shopVisits;
-                }
+            // Keep combined total in sync when role counts are present.
+            if (
+                this.canSeeCard("checkins")
+                && opsDate === this.state.opsDate
+                && payload.todayObCheckins !== undefined
+                && payload.todayDmCheckins !== undefined
+            ) {
+                this.state.kpis.todayCheckins =
+                    (Number(this.state.kpis.todayObCheckins) || 0)
+                    + (Number(this.state.kpis.todayDmCheckins) || 0);
             }
         } catch (error) {
             console.error("Failed to fetch Master KPIs", error);
@@ -668,11 +670,20 @@ export class ShahtajDashboard extends Component {
         return count <= 1 ? "col-12" : "col-6";
     }
 
+    get showDmOpsGroup() {
+        return this.canSeeCard("dispatch")
+            || this.canSeeCard("deliveryJobs")
+            || this.canSeeCard("checkins");
+    }
+
     get dmMetricColClass() {
-        const count = (this.canSeeCard("dispatch") ? 1 : 0) + (this.canSeeCard("deliveryJobs") ? 2 : 0);
+        const count = (this.canSeeCard("checkins") ? 1 : 0)
+            + (this.canSeeCard("dispatch") ? 1 : 0)
+            + (this.canSeeCard("deliveryJobs") ? 2 : 0);
         if (count <= 1) return "col-12";
         if (count === 2) return "col-6";
-        return "col-6 col-sm-4";
+        if (count === 3) return "col-6 col-sm-4";
+        return "col-6";
     }
 
     get invoiceMetricColClass() {
@@ -820,11 +831,11 @@ export class ShahtajDashboard extends Component {
         this.switchTab('operations', 'checkins');
     }
 
-    openTodayCheckins() {
+    openTodayCheckins(role = 'all') {
         this.switchTab('operations', 'checkins', {
             filters: {
                 checkinPurpose: 'all',
-                checkinRole: 'all',
+                checkinRole: role || 'all',
                 checkinDate: this._opsDay(),
             },
         });

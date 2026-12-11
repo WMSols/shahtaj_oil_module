@@ -15,7 +15,7 @@ async function fetchLookups(orm) {
     try {
         bookers = await orm.searchRead(
             "res.users",
-            [["shahtaj_is_order_booker", "=", true]],
+            [["shahtaj_is_order_booker", "=", true], ["active", "=", true]],
             ["id", "name"],
         );
     } catch (error) {

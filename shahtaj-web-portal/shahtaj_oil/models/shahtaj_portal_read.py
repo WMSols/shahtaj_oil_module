@@ -246,11 +246,20 @@ class ShahtajPortalRead(models.AbstractModel):
                 ]),
             })
         if 'checkins' in cards:
-            result['todayCheckins'] = self._count('shahtaj.gps.attempt', [
-                ('purpose', '=', 'check_in'),
+            # Shop visits by stored field role (not login id). Same day bounds for both.
+            date_domain = [
                 ('create_date', '>=', ops_start),
                 ('create_date', '<=', ops_end),
+            ]
+            ob_visits = self._count('shahtaj.gps.attempt', date_domain + [
+                ('role', '=', 'order_booker'),
             ])
+            dm_visits = self._count('shahtaj.gps.attempt', date_domain + [
+                ('role', '=', 'delivery_man'),
+            ])
+            result['todayObCheckins'] = ob_visits
+            result['todayDmCheckins'] = dm_visits
+            result['todayCheckins'] = ob_visits + dm_visits
         if 'orders' in cards:
             result['todayOrders'] = self._count('sale.order', [
                 ('shahtaj_visit_id', '!=', False),
@@ -567,10 +576,11 @@ class ShahtajPortalRead(models.AbstractModel):
     @api.model
     def shahtaj_checkin_session_page(self, filters, page, limit):
         filters = filters or {}
-        domain = []
+        Attempt = self.env['shahtaj.gps.attempt']
+        domain = list(Attempt._field_checkin_domain())
         search = filters.get('search') or ''
         if search:
-            domain = [
+            domain = domain + [
                 '|', '|',
                 ('shop_id.name', 'ilike', search),
                 ('user_id.name', 'ilike', search),
@@ -592,7 +602,7 @@ class ShahtajPortalRead(models.AbstractModel):
             'distance_m', 'min_distance_m', 'max_distance_m',
             'visit_task_id', 'visit_id', 'dm_delivery_id', 'sale_order_id',
         ]
-        attempts = self.env['shahtaj.gps.attempt'].search_read(
+        attempts = Attempt.search_read(
             domain, fields, order='create_date desc, id desc',
         )
         groups = {}

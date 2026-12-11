@@ -33,7 +33,12 @@ export class BookersPerformance extends OperationsBase {
         this.state.scheduleVisits = [];
         this.state.scheduleVisitsLoading = false;
         this.state.scheduleVisitFilters = { completion: "all", outcome: "all" };
+        this.state.bookerDayOrders = [];
+        this.state.bookerDayOrdersLoading = false;
+        this.state.bookerDayTotalValue = 0;
+        this.state.bookerDayTotalWeightKg = 0;
         this._scheduleVisitLoad = 0;
+        this._bookerDayOrderLoad = 0;
     }
 
     scheduleVisitCompletionFilters() {
@@ -48,23 +53,55 @@ export class BookersPerformance extends OperationsBase {
         const visitDate = this._resolveScheduleVisitDate(sched);
         this.state.scheduleVisitFilters = { completion: "all", outcome: "all" };
         this.state.scheduleVisits = [];
+        this.state.bookerDayOrders = [];
+        this.state.bookerDayTotalValue = 0;
+        this.state.bookerDayTotalWeightKg = 0;
         this.state.selectedSchedule = {
             ...sched,
             visitDate,
             visitDateIsInferred: !sched.occurrenceDate,
         };
         this.loadScheduleVisits(this.state.selectedSchedule);
+        this.loadBookerDayOrders(this.state.selectedSchedule);
     }
 
     closeSchedule() {
         this._scheduleVisitLoad += 1;
+        this._bookerDayOrderLoad += 1;
         this.state.selectedSchedule = null;
         this.state.scheduleVisits = [];
         this.state.scheduleVisitsLoading = false;
+        this.state.bookerDayOrders = [];
+        this.state.bookerDayOrdersLoading = false;
+        this.state.bookerDayTotalValue = 0;
+        this.state.bookerDayTotalWeightKg = 0;
+    }
+
+    formatBookerDayWeight(kg) {
+        const value = Number(kg) || 0;
+        return `${value.toLocaleString(undefined, {
+            minimumFractionDigits: 0,
+            maximumFractionDigits: 2,
+        })} kg`;
+    }
+
+    bookerDayOrderStateLabel(state) {
+        return ({
+            draft: "Draft",
+            sent: "Quotation",
+            sale: "Confirmed",
+            done: "Done",
+        })[state] || state || "—";
+    }
+
+    bookerDayOrderStateClass(state) {
+        if (state === "sale" || state === "done") return "bg-success text-white";
+        if (state === "draft" || state === "sent") return "bg-secondary text-dark";
+        return "bg-light text-dark border";
     }
 
     async printScheduleVisits() {
-        if (this.state.isPrintingList || this.state.scheduleVisitsLoading) return;
+        if (this.state.isPrintingList || this.state.scheduleVisitsLoading || this.state.bookerDayOrdersLoading) return;
         const sched = this.state.selectedSchedule;
         if (!sched) return;
         this.state.isPrintingList = true;
@@ -96,6 +133,28 @@ export class BookersPerformance extends OperationsBase {
                     row.notes || "",
                 ]),
             );
+            const dayOrders = this.state.bookerDayOrders || [];
+            if (dayOrders.length) {
+                await this._openListPrint(
+                    "Booker Performance — Daily Orders",
+                    [
+                        this._printFilter("Booker", sched.bookerName),
+                        this._printFilter("Date", this.formatScheduleVisitDate(sched.visitDate)),
+                        this._printFilter("Total Order Value (Rs.)", this._formatRs(this.state.bookerDayTotalValue)),
+                        this._printFilter("Total Order Weight (KG)", this.formatBookerDayWeight(this.state.bookerDayTotalWeightKg)),
+                    ],
+                    ["Order", "Shop", "Source", "Status", "Order Value", "Weight", "Entered by"],
+                    dayOrders.map((row) => [
+                        row.name || "",
+                        row.shop || "",
+                        row.sourceLabel || "",
+                        row.stateLabel || "",
+                        row.amountLabel || "",
+                        row.weightLabel || "",
+                        row.enteredBy || "",
+                    ]),
+                );
+            }
         } catch (error) {
             this.notification.add(error?.data?.message || error?.message || "Print failed.", { type: "danger" });
         } finally {
@@ -291,6 +350,58 @@ export class BookersPerformance extends OperationsBase {
         } finally {
             if (token === this._scheduleVisitLoad) {
                 this.state.scheduleVisitsLoading = false;
+            }
+        }
+    }
+
+    async loadBookerDayOrders(sched) {
+        const token = ++this._bookerDayOrderLoad;
+        this.state.bookerDayOrdersLoading = true;
+        this.state.bookerDayOrders = [];
+        this.state.bookerDayTotalValue = 0;
+        this.state.bookerDayTotalWeightKg = 0;
+        try {
+            if (!sched || !sched.bookerId || !sched.visitDate) {
+                return;
+            }
+            const summary = await this.orm.call(
+                "sale.order",
+                "shahtaj_booker_day_order_summary",
+                [sched.bookerId, sched.visitDate],
+            );
+            if (token !== this._bookerDayOrderLoad) return;
+            if (!this.state.selectedSchedule || this.state.selectedSchedule.id !== sched.id) return;
+            const orders = (summary && summary.orders) || [];
+            this.state.bookerDayOrders = orders.map((row) => ({
+                id: row.id,
+                name: row.name || "",
+                shop: row.shop || "—",
+                shopId: row.shop_id || false,
+                dateLabel: row.date_order
+                    ? (this.formatUtcToPkt(row.date_order) || String(row.date_order).split(" ")[0])
+                    : "—",
+                state: row.state || "",
+                stateLabel: this.bookerDayOrderStateLabel(row.state),
+                amount: row.amount_total || 0,
+                amountLabel: this._formatRs(row.amount_total || 0),
+                weightKg: row.weight_kg || 0,
+                weightLabel: this.formatBookerDayWeight(row.weight_kg || 0),
+                source: row.source || "",
+                sourceLabel: row.source_label || "—",
+                isWalkIn: !!row.is_walk_in,
+                enteredBy: row.entered_by || "",
+            }));
+            this.state.bookerDayTotalValue = summary.total_value || 0;
+            this.state.bookerDayTotalWeightKg = summary.total_weight_kg || 0;
+        } catch (error) {
+            if (token !== this._bookerDayOrderLoad) return;
+            this.notification.add(
+                "Failed to load daily orders: " + (error.data?.message || error.message),
+                { type: "danger" },
+            );
+        } finally {
+            if (token === this._bookerDayOrderLoad) {
+                this.state.bookerDayOrdersLoading = false;
             }
         }
     }

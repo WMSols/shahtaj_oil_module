@@ -713,9 +713,9 @@
                                             <div class="so-ov-group-title">OB Operations</div>
                                             <div class="row g-2">
                                                 <div t-att-class="this.obMetricColClass" t-if="this.canSeeCard('checkins')">
-                                                    <div class="so-ov-metric" t-on-click="() => this.openTodayCheckins()">
-                                                        <div class="so-ov-metric-label">Shop Visits</div>
-                                                        <div class="so-ov-metric-value" t-esc="this.state.kpis.todayCheckins"/>
+                                                    <div class="so-ov-metric" t-on-click="() => this.openTodayCheckins('order_booker')" title="Order Booker shop visits for the selected day">
+                                                        <div class="so-ov-metric-label">OB Shop Visits</div>
+                                                        <div class="so-ov-metric-value" t-esc="this.state.kpis.todayObCheckins"/>
                                                     </div>
                                                 </div>
                                                 <div t-att-class="this.obMetricColClass" t-if="this.canSeeCard('orders')">
@@ -726,9 +726,15 @@
                                                 </div>
                                             </div>
                                         </div>
-                                        <div class="so-ov-ops-group mt-3" t-if="this.canSeeCard('dispatch') or this.canSeeCard('deliveryJobs')">
+                                        <div class="so-ov-ops-group mt-3" t-if="this.showDmOpsGroup">
                                             <div class="so-ov-group-title">DM Operations</div>
                                             <div class="row g-2">
+                                                <div t-att-class="this.dmMetricColClass" t-if="this.canSeeCard('checkins')">
+                                                    <div class="so-ov-metric" t-on-click="() => this.openTodayCheckins('delivery_man')" title="Deliveryman shop visits for the selected day">
+                                                        <div class="so-ov-metric-label">DM Shop Visits</div>
+                                                        <div class="so-ov-metric-value" t-esc="this.state.kpis.todayDmCheckins"/>
+                                                    </div>
+                                                </div>
                                                 <div t-att-class="this.dmMetricColClass" t-if="this.canSeeCard('dispatch')">
                                                     <div t-attf-class="so-ov-metric #{this.state.kpis.todayDeliveries > 0 ? 'so-ov-metric--warn' : ''}" t-on-click="openToDispatch">
                                                         <div class="so-ov-metric-label">To Dispatch</div>

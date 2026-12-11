@@ -45,7 +45,7 @@
             </button>
         </div>
         <div class="row g-3 mb-3">
-            <div class="col-md-5">
+            <div class="col-md-4">
                 <label class="small fw-bold">Shop <span class="text-danger">*</span></label>
                 <t t-if="this.state.saleOrderForm.order_id">
                     <input type="text" class="form-control" readonly="readonly"
@@ -60,11 +60,38 @@
                     </select>
                 </t>
             </div>
-            <div class="col-md-3">
+            <div class="col-md-2">
                 <label class="small fw-bold">Order Date</label>
                 <input type="date" class="form-control" t-model="this.state.saleOrderForm.date_order"/>
             </div>
-            <div class="col-md-4 d-flex align-items-end">
+            <div class="col-md-3">
+                <label class="small fw-bold">Sales Attribution <span class="text-danger">*</span></label>
+                <select class="form-select" t-on-change="(ev) => this.onSaleOrderAttributionChange(ev)"
+                        t-att-disabled="this.saleOrderAttributionLocked()">
+                    <option value="" t-att-selected="!this.state.saleOrderForm.attribution">-- Select --</option>
+                    <option value="order_booker" t-att-selected="this.state.saleOrderForm.attribution === 'order_booker'">Order Booker</option>
+                    <option value="distributor" t-att-selected="this.state.saleOrderForm.attribution === 'distributor'">Distributor-generated</option>
+                </select>
+            </div>
+            <div class="col-md-3" t-if="this.state.saleOrderForm.attribution === 'order_booker'">
+                <label class="small fw-bold">Order Booker <span class="text-danger">*</span></label>
+                <select class="form-select" t-on-change="(ev) => this.onSaleOrderBookerChange(ev)"
+                        t-att-disabled="this.saleOrderAttributionLocked()">
+                    <option value="" t-att-selected="this.isSelectedId(this.state.saleOrderForm.order_booker_id, '')">-- Select Order Booker --</option>
+                    <t t-foreach="this.saleOrderBookerOptions()" t-as="booker" t-key="booker.id">
+                        <option t-att-value="this.optionId(booker.id)" t-att-selected="this.isSelectedId(this.state.saleOrderForm.order_booker_id, booker.id)"><t t-esc="booker.name"/></option>
+                    </t>
+                </select>
+            </div>
+        </div>
+        <div class="row g-3 mb-3">
+            <div class="col-md-8">
+                <small class="text-muted">
+                    Credit the sale to an Order Booker (even when you enter it), or mark it as Distributor-generated.
+                    You remain the portal user who created the order.
+                </small>
+            </div>
+            <div class="col-md-4 d-flex align-items-end justify-content-end">
                 <button t-if="this.canMutate" class="btn btn-success fw-bold text-white" t-on-click="saveSaleOrder" t-att-disabled="this.state.isSavingSaleOrder">
                     <t t-if="this.state.isSavingSaleOrder">
                         <span class="spinner-border spinner-border-sm me-2"/> Saving...
@@ -148,9 +175,10 @@
                                t-att-value="this.state.filters.orders.search" 
                                t-on-input="(ev) => this.onSearchInput(ev, 'orders')"/>
                         <small class="fw-bold text-muted" title="Filters for required data">Filters: </small>
-                        <select class="form-select form-select-sm" style="max-width: 200px;"
+                        <select class="form-select form-select-sm" style="max-width: 220px;"
                                 t-on-change="(ev) => this.onFilterField('orders', 'booker', ev)">
-                            <option value="all" t-att-selected="this.isFilterOptionSelected('orders', 'booker', 'all')">All Order Bookers</option>
+                            <option value="all" t-att-selected="this.isFilterOptionSelected('orders', 'booker', 'all')">All attributions</option>
+                            <option value="distributor" t-att-selected="this.isFilterOptionSelected('orders', 'booker', 'distributor')">Distributor-generated</option>
                             <t t-foreach="this.state.lookupBookers" t-as="b" t-key="b.id">
                                 <option t-att-value="this.filterOptionValue(b.id)" t-att-selected="this.isFilterOptionSelected('orders', 'booker', b.id)"><t t-esc="b.name"/></option>
                             </t>
@@ -224,7 +252,11 @@
                                                     <t t-esc="ord.shop"/>
                                                     <span t-if="ord.isWalkIn" class="badge bg-warning text-dark">Walk-in</span>
                                                 </div>
-                                                <small class="text-muted">Shop ID: <t t-esc="ord.shopId"/> · Booker ID: <t t-esc="ord.bookerId"/> · <t t-esc="ord.booker"/></small>
+                                                <small class="text-muted">
+                                                    Shop ID: <t t-esc="ord.shopId"/>
+                                                    · <t t-esc="ord.booker"/><t t-if="ord.bookerId"> (ID: <t t-esc="ord.bookerId"/>)</t>
+                                                    <t t-if="ord.enteredBy"> · Entered by: <t t-esc="ord.enteredBy"/></t>
+                                                </small>
                                             </td>
                                             <td class="align-middle text-nowrap text-muted fw-bold"><t t-esc="ord.date"/></td>
                                             <td class="align-middle">
@@ -366,11 +398,17 @@
             </span>
         </div>
         <div class="d-flex justify-content-between mb-2 pb-2 border-bottom">
-            <span class="text-muted small">Field Booker:</span>
+            <span class="text-muted small">Sales Attribution:</span>
             <span class="fw-bold text-dark">
                 <t t-esc="this.state.selectedOrder.booker"/>
-                <small class="text-muted ms-1">(ID: <t t-esc="this.state.selectedOrder.bookerId"/>
-)</small>
+                <small t-if="this.state.selectedOrder.bookerId" class="text-muted ms-1">(ID: <t t-esc="this.state.selectedOrder.bookerId"/>)</small>
+            </span>
+        </div>
+        <div t-if="this.state.selectedOrder.enteredBy" class="d-flex justify-content-between mb-2 pb-2 border-bottom">
+            <span class="text-muted small">Entered by:</span>
+            <span class="fw-bold text-dark">
+                <t t-esc="this.state.selectedOrder.enteredBy"/>
+                <small t-if="this.state.selectedOrder.enteredById" class="text-muted ms-1">(ID: <t t-esc="this.state.selectedOrder.enteredById"/>)</small>
             </span>
         </div>
         <t t-if="this.state.selectedOrder.approvalState === 'approved' or this.state.selectedOrder.approvalState === 'rejected'">
@@ -746,10 +784,11 @@
             <div class="row g-3 mb-4">
                 <div class="col-md-6">
                     <div class="card border-0 shadow-sm p-4 h-100 rounded-3">
-                        <h6 class="text-muted text-uppercase small fw-bold mb-3">Shop &amp; Order Booker</h6>
+                        <h6 class="text-muted text-uppercase small fw-bold mb-3">Shop &amp; Sales Attribution</h6>
                         <h5 class="fw-bold mb-1"><t t-esc="this.state.selectedOrder.shop"/></h5>
                         <p class="text-muted small mb-1">Shop ID: <t t-esc="this.state.selectedOrder.shopId"/></p>
-                        <p class="text-muted small mb-1">Booker: <t t-esc="this.state.selectedOrder.booker"/> <span t-if="this.state.selectedOrder.bookerId">(ID: <t t-esc="this.state.selectedOrder.bookerId"/>)</span></p>
+                        <p class="text-muted small mb-1">Attribution: <t t-esc="this.state.selectedOrder.booker"/> <span t-if="this.state.selectedOrder.bookerId">(ID: <t t-esc="this.state.selectedOrder.bookerId"/>)</span></p>
+                        <p t-if="this.state.selectedOrder.enteredBy" class="text-muted small mb-1">Entered by: <t t-esc="this.state.selectedOrder.enteredBy"/> <span t-if="this.state.selectedOrder.enteredById">(ID: <t t-esc="this.state.selectedOrder.enteredById"/>)</span></p>
                         <p class="text-muted small mb-0">Ref: <t t-esc="this.state.selectedOrder.id"/> · <t t-esc="this.state.selectedOrder.date"/></p>
                     </div>
                 </div>
@@ -937,10 +976,11 @@
             <div class="row g-3 mb-4">
                 <div class="col-md-6">
                     <div class="card border-0 shadow-sm p-4 h-100 rounded-3">
-                        <h6 class="text-muted text-uppercase small fw-bold mb-3">Shop &amp; Order Booker</h6>
+                        <h6 class="text-muted text-uppercase small fw-bold mb-3">Shop &amp; Sales Attribution</h6>
                         <h5 class="fw-bold mb-1"><t t-esc="this.state.selectedOrder.shop"/></h5>
                         <p class="text-muted small mb-1">Shop ID: <t t-esc="this.state.selectedOrder.shopId"/></p>
-                        <p class="text-muted small mb-1">Booker: <t t-esc="this.state.selectedOrder.booker"/> <span t-if="this.state.selectedOrder.bookerId">(ID: <t t-esc="this.state.selectedOrder.bookerId"/>)</span></p>
+                        <p class="text-muted small mb-1">Attribution: <t t-esc="this.state.selectedOrder.booker"/> <span t-if="this.state.selectedOrder.bookerId">(ID: <t t-esc="this.state.selectedOrder.bookerId"/>)</span></p>
+                        <p t-if="this.state.selectedOrder.enteredBy" class="text-muted small mb-1">Entered by: <t t-esc="this.state.selectedOrder.enteredBy"/> <span t-if="this.state.selectedOrder.enteredById">(ID: <t t-esc="this.state.selectedOrder.enteredById"/>)</span></p>
                         <p class="text-muted small mb-0">Ref: <t t-esc="this.state.selectedOrder.id"/> · <t t-esc="this.state.selectedOrder.date"/></p>
                     </div>
                 </div>

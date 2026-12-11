@@ -348,7 +348,8 @@ class ShahtajGpsAttempt(models.Model):
             except Exception:  # noqa: BLE001 — one bad visit must not drop the rest
                 _logger.exception('GPS backfill skipped visit %s', visit.id)
 
-        created |= self._backfill_visitless_shop_orders(min_m, max_m)
+        # Do not invent Check-ins for distributor portal / native direct orders.
+        # Those stay on Live Orders only; Check-ins are field OB/DM GPS only.
         return created
 
     def _backfill_one_visit(self, visit, logged_checkin, logged_place, min_m, max_m):
@@ -416,41 +417,21 @@ class ShahtajGpsAttempt(models.Model):
             created |= rec
         return created
 
+    @api.model
+    def _field_checkin_domain(self):
+        """Check-ins list: field OB/DM GPS only (not distributor portal direct orders).
+
+        Includes blocked app attempts that have a visit task but no visit yet.
+        """
+        return [
+            '|', '|', '|', '|',
+            ('visit_id', '!=', False),
+            ('dm_delivery_id', '!=', False),
+            ('visit_task_id', '!=', False),
+            ('purpose', '=', 'walk_in'),
+            ('purpose', '=', 'deliver'),
+        ]
+
     def _backfill_visitless_shop_orders(self, min_m, max_m):
-        """Portal / native shop orders have no visit, so they never got a check-in row."""
-        created = self.browse()
-        already = set(
-            self.sudo().search([('sale_order_id', '!=', False)]).mapped('sale_order_id').ids
-        )
-        orders = self.env['sale.order'].sudo().search([
-            ('partner_id.is_shahtaj_shop', '=', True),
-            ('shahtaj_visit_id', '=', False),
-        ], order='id asc')
-        for order in orders:
-            if order.id in already:
-                continue
-            shop = order.partner_id.sudo()
-            user = order.user_id or order.create_uid
-            if not user:
-                continue
-            rec = self.sudo().create({
-                'user_id': user.id,
-                'role': self._shahtaj_resolve_role(user),
-                'purpose': 'check_in',
-                'result': 'ok',
-                'shop_id': shop.id,
-                'shop_latitude': shop.partner_latitude or 0.0,
-                'shop_longitude': shop.partner_longitude or 0.0,
-                'attempt_latitude': 0.0,
-                'attempt_longitude': 0.0,
-                'distance_m': 0.0,
-                'min_distance_m': min_m,
-                'max_distance_m': max_m,
-                'sale_order_id': order.id,
-                'company_id': order.company_id.id or self.env.company.id,
-                'message': 'Order placed without a field check-in (distributor portal / backfill).',
-            })
-            rec._stamp_create_date(order.date_order or order.create_date)
-            already.add(order.id)
-            created |= rec
-        return created
+        """Deprecated: portal/native direct orders must not appear in Check-ins."""
+        return self.browse()

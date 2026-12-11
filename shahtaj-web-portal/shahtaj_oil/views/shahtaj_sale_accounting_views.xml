@@ -113,9 +113,18 @@
                 <field name="shahtaj_visit_task_id" readonly="1"
                        groups="shahtaj_oil.group_shahtaj_order_approver"
                        invisible="not shahtaj_visit_task_id"/>
-                <field name="shahtaj_order_booker_id" readonly="1"
-                       groups="shahtaj_oil.group_shahtaj_order_approver"
-                       invisible="not shahtaj_order_booker_id"/>
+                <field name="shahtaj_attribution"
+                       groups="shahtaj_oil.group_shahtaj_order_approver,shahtaj_oil.group_shahtaj_office_ops,shahtaj_oil.group_shahtaj_native_distributor_ui"
+                       readonly="shahtaj_visit_id or state not in ('draft', 'sent')"
+                       invisible="shahtaj_is_walk_in"/>
+                <field name="shahtaj_order_booker_id"
+                       groups="shahtaj_oil.group_shahtaj_order_approver,shahtaj_oil.group_shahtaj_office_ops,shahtaj_oil.group_shahtaj_native_distributor_ui"
+                       readonly="shahtaj_visit_id or state not in ('draft', 'sent')"
+                       required="shahtaj_attribution == 'order_booker' and not shahtaj_visit_id"
+                       invisible="shahtaj_is_walk_in or (shahtaj_attribution == 'distributor' and not shahtaj_order_booker_id)"
+                       domain="[('shahtaj_is_order_booker', '=', True), ('active', '=', True)]"/>
+                <field name="create_uid" string="Entered by" readonly="1"
+                       groups="shahtaj_oil.group_shahtaj_order_approver,shahtaj_oil.group_shahtaj_office_ops,shahtaj_oil.group_shahtaj_native_distributor_ui"/>
                 <field name="shahtaj_assigned_dm_id" readonly="1"
                        groups="shahtaj_oil.group_shahtaj_office_ops"/>
                 <field name="shahtaj_planned_delivery_date"
@@ -215,8 +224,12 @@
                         title="Print quotation / order"/>
                 <field name="shahtaj_is_walk_in" string="Walk-in" optional="show"
                        groups="shahtaj_oil.group_shahtaj_office_ops,shahtaj_oil.group_shahtaj_distributor_financial,shahtaj_oil.group_shahtaj_delivery_man,shahtaj_oil.group_shahtaj_native_distributor_ui"/>
+                <field name="shahtaj_attribution" optional="show"
+                       groups="shahtaj_oil.group_shahtaj_order_approver,shahtaj_oil.group_shahtaj_office_ops,shahtaj_oil.group_shahtaj_native_distributor_ui"/>
                 <field name="shahtaj_order_booker_id" optional="show"
-                       groups="shahtaj_oil.group_shahtaj_order_approver"/>
+                       groups="shahtaj_oil.group_shahtaj_order_approver,shahtaj_oil.group_shahtaj_office_ops,shahtaj_oil.group_shahtaj_native_distributor_ui"/>
+                <field name="create_uid" string="Entered by" optional="hide"
+                       groups="shahtaj_oil.group_shahtaj_order_approver,shahtaj_oil.group_shahtaj_office_ops,shahtaj_oil.group_shahtaj_native_distributor_ui"/>
                 <field name="shahtaj_approval_state" optional="show" widget="badge"
                        groups="shahtaj_oil.group_shahtaj_order_approver"
                        decoration-warning="shahtaj_approval_state == 'to_approve'"
@@ -306,10 +319,14 @@
                         domain="[('date_order', '&gt;=', '=monday'), ('date_order', '&lt;', '=monday +1w')]"/>
                 <filter string="Order Booker" name="has_order_booker"
                         domain="[('shahtaj_order_booker_id', '!=', False)]"/>
+                <filter string="Distributor-generated" name="distributor_generated"
+                        domain="[('shahtaj_attribution', '=', 'distributor')]"/>
                 <filter string="Walk-in" name="walk_in"
                         domain="[('shahtaj_is_walk_in', '=', True)]"/>
                 <filter string="Shop visits" name="shop_visits"
                         domain="[('shahtaj_visit_id', '!=', False)]"/>
+                <filter string="Direct entry (no visit)" name="direct_entry"
+                        domain="[('shahtaj_visit_id', '=', False), ('shahtaj_is_walk_in', '=', False)]"/>
                 <separator/>
                 <filter string="Needs Verification" name="to_approve"
                         domain="[('shahtaj_approval_state', '=', 'to_approve')]"/>
@@ -327,6 +344,10 @@
             <filter name="order_month" position="after">
                 <filter string="Order Booker" name="group_order_booker"
                         context="{'group_by': 'shahtaj_order_booker_id'}"/>
+                <filter string="Sales Attribution" name="group_attribution"
+                        context="{'group_by': 'shahtaj_attribution'}"/>
+                <filter string="Entered by" name="group_create_uid"
+                        context="{'group_by': 'create_uid'}"/>
                 <filter string="Verification Status" name="group_approval_state"
                         context="{'group_by': 'shahtaj_approval_state'}"/>
             </filter>

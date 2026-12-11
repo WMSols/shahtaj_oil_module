@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """Link confirmed sales orders back to the shop visit and daily task."""
+from datetime import timedelta
+
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.tools import float_compare
@@ -25,9 +27,24 @@ class SaleOrder(models.Model):
     shahtaj_order_booker_id = fields.Many2one(
         'res.users',
         string='Order Booker',
-        related='shahtaj_visit_id.order_booker_id',
-        store=True,
-        readonly=True,
+        index=True,
+        copy=False,
+        domain="[('shahtaj_is_order_booker', '=', True), ('active', '=', True)]",
+        help='Salesperson credited for booker targets and performance. '
+             'Set from the shop visit for field orders, or chosen on '
+             'distributor portal / native create when entering on behalf of a booker.',
+    )
+    shahtaj_attribution = fields.Selection(
+        [
+            ('order_booker', 'Order Booker'),
+            ('distributor', 'Distributor-generated'),
+        ],
+        string='Sales Attribution',
+        index=True,
+        copy=False,
+        help='Who the sale is credited to. Field visit orders are always '
+             'Order Booker. Direct distributor entry must choose booker or '
+             'Distributor-generated.',
     )
     shahtaj_shop_id = fields.Many2one(
         'res.partner',
@@ -1187,6 +1204,249 @@ class SaleOrder(models.Model):
     def _shahtaj_recompute_visit_targets(self):
         self.env['shahtaj.visit.target']._recompute_for_orders(self)
 
+    @api.model
+    def shahtaj_booker_day_order_summary(self, booker_id, day_date):
+        """Booker Performance: one-day order list + value/kg totals.
+
+        Includes visit orders and distributor portal orders attributed to the
+        booker. Each sale.order is counted once. Weight uses product kg/unit.
+        """
+        booker_id = int(booker_id or 0)
+        if not booker_id or not day_date:
+            return {
+                'orders': [],
+                'order_count': 0,
+                'total_value': 0.0,
+                'total_weight_kg': 0.0,
+            }
+        day = fields.Date.to_date(day_date)
+        start_dt = fields.Datetime.to_datetime(day)
+        end_dt = start_dt + timedelta(days=1)
+        orders = self.search(
+            [
+                '|',
+                ('shahtaj_order_booker_id', '=', booker_id),
+                ('user_id', '=', booker_id),
+                ('date_order', '>=', start_dt),
+                ('date_order', '<', end_dt),
+                ('state', 'in', ('draft', 'sent', 'sale', 'done')),
+            ],
+            order='date_order asc, id asc',
+        )
+        if not orders:
+            return {
+                'orders': [],
+                'order_count': 0,
+                'total_value': 0.0,
+                'total_weight_kg': 0.0,
+            }
+
+        lines = self.env['sale.order.line'].search([
+            ('order_id', 'in', orders.ids),
+            ('display_type', '=', False),
+            ('product_id', '!=', False),
+            ('product_id.default_code', '!=', 'SHAHTAJ-LEGACY'),
+        ])
+        kg_by_order = {order_id: 0.0 for order_id in orders.ids}
+        products = lines.mapped('product_id')
+        kg_cache = {
+            product.id: product._shahtaj_get_kg_per_unit()
+            for product in products
+        }
+        for line in lines:
+            qty = line.product_uom_qty or 0.0
+            product = line.product_id
+            line_uom = line.product_uom_id
+            if line_uom and product.uom_id and line_uom != product.uom_id:
+                qty = line_uom._compute_quantity(
+                    qty, product.uom_id, rounding_method='HALF-UP',
+                )
+            kg_by_order[line.order_id.id] += qty * kg_cache.get(product.id, 0.0)
+
+        rows = []
+        total_value = 0.0
+        total_kg = 0.0
+        for order in orders:
+            amount = order.amount_total or 0.0
+            weight_kg = kg_by_order.get(order.id, 0.0)
+            total_value += amount
+            total_kg += weight_kg
+            if order.shahtaj_visit_id:
+                source = 'visit'
+                source_label = _('Shop visit')
+            elif order.shahtaj_attribution == 'order_booker':
+                source = 'portal_booker'
+                source_label = _('Distributor entry')
+            elif order.shahtaj_attribution == 'distributor':
+                source = 'portal_distributor'
+                source_label = _('Distributor-generated')
+            else:
+                source = 'direct'
+                source_label = _('Direct')
+            rows.append({
+                'id': order.id,
+                'name': order.name,
+                'shop': order.partner_id.display_name if order.partner_id else '',
+                'shop_id': order.partner_id.id if order.partner_id else False,
+                'date_order': fields.Datetime.to_string(order.date_order) if order.date_order else '',
+                'state': order.state,
+                'amount_total': amount,
+                'weight_kg': weight_kg,
+                'source': source,
+                'source_label': source_label,
+                'is_walk_in': bool(order.shahtaj_is_walk_in),
+                'entered_by': order.create_uid.display_name if order.create_uid else '',
+            })
+        return {
+            'orders': rows,
+            'order_count': len(rows),
+            'total_value': total_value,
+            'total_weight_kg': total_kg,
+        }
+
+    @api.model
+    def _shahtaj_user_must_set_attribution(self):
+        """Office / distributor users must attribute direct (non-visit) shop orders."""
+        if self.env.context.get('shahtaj_skip_attribution_check'):
+            return False
+        user = self.env.user
+        if user._is_public():
+            return False
+        return (
+            user.has_group('shahtaj_oil.group_shahtaj_office_ops')
+            or user.has_group('shahtaj_oil.group_shahtaj_distributor')
+            or user.has_group('shahtaj_oil.group_shahtaj_native_distributor_ui')
+            or user.has_group('shahtaj_oil.group_shahtaj_manager')
+        )
+
+    @api.model
+    def _shahtaj_partner_needs_attribution(self, partner):
+        """Shop partners need attribution; walk-ins and non-shops do not."""
+        if not partner:
+            return False
+        if partner.shahtaj_is_walk_in:
+            return False
+        return bool(partner.is_shahtaj_shop)
+
+    @api.model
+    def _shahtaj_prepare_attribution_vals(self, vals):
+        """Normalize booker credit for visit vs distributor direct entry."""
+        vals = dict(vals)
+        visit_id = vals.get('shahtaj_visit_id')
+        if visit_id:
+            visit = self.env['shahtaj.visit'].browse(visit_id)
+            booker = visit.order_booker_id
+            if booker:
+                vals['shahtaj_order_booker_id'] = booker.id
+                vals['shahtaj_attribution'] = 'order_booker'
+                vals.setdefault('user_id', booker.id)
+            return vals
+
+        partner = self.env['res.partner'].browse(vals.get('partner_id')) if vals.get('partner_id') else False
+        if partner and not self._shahtaj_partner_needs_attribution(partner):
+            return vals
+
+        attribution = vals.get('shahtaj_attribution')
+        if attribution == 'order_booker':
+            booker_id = vals.get('shahtaj_order_booker_id')
+            if booker_id:
+                vals['user_id'] = booker_id
+        elif attribution == 'distributor':
+            vals['shahtaj_order_booker_id'] = False
+            vals.setdefault('user_id', self.env.uid)
+        return vals
+
+    @api.model
+    def _shahtaj_assert_manual_attribution(self, vals, existing=None):
+        """Require attribution when a distributor creates/edits a direct shop order."""
+        if not self._shahtaj_user_must_set_attribution():
+            return
+        visit_id = vals.get('shahtaj_visit_id')
+        if visit_id is None and existing is not None:
+            visit_id = existing.shahtaj_visit_id.id
+        if visit_id:
+            return
+
+        partner = False
+        if vals.get('partner_id'):
+            partner = self.env['res.partner'].browse(vals['partner_id'])
+        elif existing is not None:
+            partner = existing.partner_id
+        if not self._shahtaj_partner_needs_attribution(partner):
+            return
+
+        attribution = vals.get('shahtaj_attribution')
+        if attribution is None and existing is not None:
+            attribution = existing.shahtaj_attribution
+        if attribution not in ('order_booker', 'distributor'):
+            raise UserError(_(
+                'Select sales attribution: Order Booker or Distributor-generated.'
+            ))
+
+        booker_id = vals.get('shahtaj_order_booker_id')
+        if 'shahtaj_order_booker_id' not in vals and existing is not None:
+            booker_id = existing.shahtaj_order_booker_id.id
+        if attribution == 'order_booker':
+            if not booker_id:
+                raise UserError(_(
+                    'Select the Order Booker this sale should be credited to.'
+                ))
+            booker = self.env['res.users'].browse(booker_id)
+            if not booker.exists() or not booker.shahtaj_is_order_booker:
+                raise UserError(_('Selected user is not an active Order Booker.'))
+        elif attribution == 'distributor' and vals.get('shahtaj_order_booker_id'):
+            # Distributor-generated must not keep a booker credit.
+            vals['shahtaj_order_booker_id'] = False
+
+    def _shahtaj_log_attribution_create(self):
+        """Activity log: who entered the order and who it is credited to."""
+        Log = self.env['shahtaj.activity.log']
+        for order in self:
+            if order.shahtaj_visit_id:
+                continue
+            if not order.shahtaj_attribution:
+                continue
+            if order.shahtaj_attribution == 'order_booker':
+                credit = order.shahtaj_order_booker_id.display_name or _('Order Booker')
+            else:
+                credit = _('Distributor-generated')
+            Log.log_business(
+                operation='order.create',
+                name='Sales order created',
+                related_record=order,
+                message=_(
+                    '%(order)s created by %(creator)s. Sales attribution: %(credit)s.',
+                    order=order.name,
+                    creator=order.create_uid.display_name if order.create_uid else _('Unknown'),
+                    credit=credit,
+                ),
+            )
+
+    @api.onchange('shahtaj_attribution')
+    def _onchange_shahtaj_attribution(self):
+        if self.shahtaj_attribution == 'distributor':
+            self.shahtaj_order_booker_id = False
+            if not self.shahtaj_visit_id:
+                self.user_id = self.env.user
+        elif self.shahtaj_attribution == 'order_booker' and self.shahtaj_order_booker_id:
+            self.user_id = self.shahtaj_order_booker_id
+
+    @api.onchange('shahtaj_order_booker_id')
+    def _onchange_shahtaj_order_booker_id(self):
+        if (
+            self.shahtaj_attribution == 'order_booker'
+            and self.shahtaj_order_booker_id
+            and not self.shahtaj_visit_id
+        ):
+            self.user_id = self.shahtaj_order_booker_id
+
+    @api.onchange('shahtaj_visit_id')
+    def _onchange_shahtaj_visit_id_attribution(self):
+        if self.shahtaj_visit_id and self.shahtaj_visit_id.order_booker_id:
+            self.shahtaj_order_booker_id = self.shahtaj_visit_id.order_booker_id
+            self.shahtaj_attribution = 'order_booker'
+            self.user_id = self.shahtaj_visit_id.order_booker_id
+
     def _shahtaj_sync_approval_state_from_lines(self):
         """Keep verification status aligned with discounts and credit on draft field orders.
 
@@ -1273,36 +1533,26 @@ class SaleOrder(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        orders = super().create(vals_list)
+        prepared = []
+        for vals in vals_list:
+            vals = self._shahtaj_prepare_attribution_vals(vals)
+            self._shahtaj_assert_manual_attribution(vals)
+            prepared.append(vals)
+        orders = super().create(prepared)
         orders._shahtaj_check_bookable_qty()
         orders._shahtaj_recompute_visit_targets()
         try:
-            orders._shahtaj_ensure_gps_attempt()
-        except Exception:  # noqa: BLE001 — GPS log must never block order create
+            orders._shahtaj_log_attribution_create()
+        except Exception:  # noqa: BLE001 — activity log must never block order create
             pass
+        # Direct distributor orders are not field check-ins / shop visits.
         return orders
-
-    def _shahtaj_ensure_gps_attempt(self):
-        """Shop orders created without a visit (portal) still appear in Check-ins."""
-        Attempt = self.env['shahtaj.gps.attempt']
-        for order in self:
-            if order.shahtaj_visit_id:
-                continue
-            if not order.partner_id.is_shahtaj_shop:
-                continue
-            if Attempt.sudo().search_count([('sale_order_id', '=', order.id)]):
-                continue
-            Attempt.log_attempt(
-                purpose='check_in',
-                result='ok',
-                shop=order.partner_id,
-                user=order.user_id or order.create_uid,
-                sale_order=order,
-                message='Order placed without a field check-in (distributor portal).',
-            )
 
     def write(self, vals):
         tracked_order_fields = {'date_order'}
+        attribution_fields = {
+            'shahtaj_attribution', 'shahtaj_order_booker_id', 'shahtaj_visit_id', 'partner_id',
+        }
         user = self.env.user
         is_distributor = (
             user.has_group('shahtaj_oil.group_shahtaj_office_ops')
@@ -1322,10 +1572,50 @@ class SaleOrder(models.Model):
                 vals={k: vals[k] for k in tracked_order_fields if k in vals},
                 field_labels={'date_order': 'Order Date'},
             )
+        if (
+            attribution_fields.intersection(vals)
+            and not self.env.context.get('shahtaj_skip_attribution_check')
+        ):
+            for order in self:
+                if order.state not in ('draft', 'sent') and any(
+                    k in vals for k in ('shahtaj_attribution', 'shahtaj_order_booker_id')
+                ):
+                    raise UserError(_(
+                        'Cannot change sales attribution on %(order)s after it is confirmed.',
+                        order=order.display_name,
+                    ))
+                order_vals = dict(vals)
+                if order_vals.get('shahtaj_visit_id'):
+                    order_vals.setdefault('partner_id', order.partner_id.id)
+                    order_vals = self._shahtaj_prepare_attribution_vals(order_vals)
+                elif (
+                    'shahtaj_attribution' in order_vals
+                    or 'shahtaj_order_booker_id' in order_vals
+                ):
+                    attr = order_vals.get('shahtaj_attribution', order.shahtaj_attribution)
+                    if attr == 'order_booker':
+                        booker_id = order_vals.get(
+                            'shahtaj_order_booker_id',
+                            order.shahtaj_order_booker_id.id,
+                        )
+                        if booker_id:
+                            order_vals.setdefault('user_id', booker_id)
+                    elif attr == 'distributor':
+                        order_vals['shahtaj_order_booker_id'] = False
+                        order_vals.setdefault('user_id', self.env.uid)
+                self._shahtaj_assert_manual_attribution(order_vals, existing=order)
+                for key in (
+                    'shahtaj_order_booker_id', 'shahtaj_attribution', 'user_id',
+                ):
+                    if key in order_vals and key not in vals:
+                        vals[key] = order_vals[key]
+                if order_vals.get('shahtaj_attribution') == 'distributor':
+                    vals['shahtaj_order_booker_id'] = False
         res = super().write(vals)
         if any(k in vals for k in (
             'state', 'date_order', 'create_uid', 'amount_total',
-            'user_id', 'shahtaj_visit_id',
+            'user_id', 'shahtaj_visit_id', 'shahtaj_order_booker_id',
+            'shahtaj_attribution',
         )):
             self._shahtaj_recompute_visit_targets()
         return res

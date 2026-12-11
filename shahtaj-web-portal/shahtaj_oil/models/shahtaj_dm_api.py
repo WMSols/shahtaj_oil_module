@@ -789,6 +789,7 @@ class ShahtajDmApiService(models.AbstractModel):
 
         order = Sale.with_context(
             shahtaj_skip_credit_check=True,
+            shahtaj_skip_attribution_check=True,
             tracking_disable=True,
         ).create({
             'partner_id': partner.id,

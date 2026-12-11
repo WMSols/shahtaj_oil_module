@@ -366,10 +366,66 @@ export class OperationsBase extends Component {
             partner_id: '',
             partner_name: '',
             date_order: this.todayStr,
+            attribution: '', // 'order_booker' | 'distributor'
+            order_booker_id: '',
+            visit_id: false,
             lines: [this._emptySaleOrderLine()],
             removed_line_ids: [],
             fromVerification: false,
         };
+    }
+
+    saleOrderAttributionLocked() {
+        const form = this.state.saleOrderForm;
+        return !!(form && (form.fromVerification || form.visit_id));
+    }
+
+    saleOrderBookerOptions() {
+        return (this.state.lookupBookers || []).filter((b) => b && b.id);
+    }
+
+    onSaleOrderAttributionChange(ev) {
+        const value = ev.target.value || '';
+        this.state.saleOrderForm.attribution = value;
+        if (value !== 'order_booker') {
+            this.state.saleOrderForm.order_booker_id = '';
+        }
+    }
+
+    onSaleOrderBookerChange(ev) {
+        this.state.saleOrderForm.order_booker_id = this.optionId(ev.target.value);
+    }
+
+    saleOrderAttributionLabel(form = this.state.saleOrderForm) {
+        if (!form) return '';
+        if (form.attribution === 'distributor') {
+            return 'Distributor-generated';
+        }
+        if (form.attribution === 'order_booker') {
+            const booker = this.saleOrderBookerOptions().find(
+                (b) => this.optionId(b.id) === this.optionId(form.order_booker_id),
+            );
+            return booker ? `Order Booker: ${booker.name}` : 'Order Booker';
+        }
+        return '';
+    }
+
+    _validateSaleOrderAttribution(form) {
+        if (!form.attribution) {
+            this.notification.add(
+                'Select sales attribution: Order Booker or Distributor-generated.',
+                { type: 'warning' },
+            );
+            return false;
+        }
+        if (form.attribution === 'order_booker' && !form.order_booker_id) {
+            this.notification.add(
+                'Select the Order Booker this sale should be credited to.',
+                { type: 'warning' },
+            );
+            return false;
+        }
+        return true;
     }
 
     /** Dist/Manager with approve access may edit Needs Verification quotations. */
@@ -1566,10 +1622,29 @@ export class OperationsBase extends Component {
         else if (o.state === 'sale') status = o.invoice_status === 'invoiced' ? 'Invoiced' : 'To Invoice';
         else if (o.state === 'done') status = 'Delivered';
         else if (o.state === 'cancel') status = 'Cancelled';
+        const attribution = o.shahtaj_attribution || '';
+        let booker = 'Unknown';
+        let bookerId = false;
+        if (attribution === 'distributor') {
+            booker = 'Distributor-generated';
+            bookerId = false;
+        } else if (o.shahtaj_order_booker_id) {
+            booker = o.shahtaj_order_booker_id[1];
+            bookerId = o.shahtaj_order_booker_id[0];
+        } else if (o.user_id) {
+            booker = o.user_id[1];
+            bookerId = o.user_id[0];
+        }
+        const enteredBy = o.create_uid ? o.create_uid[1] : '';
+        const enteredById = o.create_uid ? o.create_uid[0] : false;
+        const visitId = o.shahtaj_visit_id ? o.shahtaj_visit_id[0] : false;
         return {
             odoo_id: o.id, id: o.name, shop: o.partner_id ? o.partner_id[1] : 'Unknown', partner_id: o.partner_id,
             shopId: o.partner_id ? o.partner_id[0] : false,
-            booker: o.user_id ? o.user_id[1] : 'Unknown', bookerId: o.user_id ? o.user_id[0] : false,
+            booker, bookerId,
+            attribution,
+            visitId,
+            enteredBy, enteredById,
             date: o.date_order ? String(o.date_order).split(" ")[0] : 'Unknown', items: (o.order_line || []).length,
             qtyOrdered: totalOrd,
             total: this._formatRs(o.amount_total),
@@ -1735,7 +1810,12 @@ export class OperationsBase extends Component {
                 : (tab === 'dispatch' ? 'tableDispatch'
                 : (tab === 'verification' ? 'tableVerification'
                 : (tab === 'approval_history' ? 'tableApprovalHistory' : 'tableOrders')));
-            fields = ["name", "partner_id", "user_id", "date_order", "amount_total", "amount_tax", "amount_untaxed", "state", "order_line", "invoice_status", "invoice_ids", "shahtaj_is_walk_in"];
+            fields = [
+                "name", "partner_id", "user_id", "create_uid", "date_order",
+                "amount_total", "amount_tax", "amount_untaxed", "state", "order_line",
+                "invoice_status", "invoice_ids", "shahtaj_is_walk_in",
+                "shahtaj_order_booker_id", "shahtaj_attribution", "shahtaj_visit_id",
+            ];
             if (tab === 'dispatch') {
                 fields.push("shahtaj_delivery_status", "shahtaj_qty_to_deliver", "shahtaj_dm_delivery_count");
             }
@@ -1789,9 +1869,28 @@ export class OperationsBase extends Component {
             if (tab === 'orders') {
                 domain.push(['shahtaj_approval_state', '!=', 'to_approve']);
             }
-            if (filters.search) domain.push('|', '|', ['name', 'ilike', filters.search], ['partner_id.name', 'ilike', filters.search], ['user_id.name', 'ilike', filters.search]);
+            if (filters.search) {
+                domain.push(
+                    '|', '|', '|', '|',
+                    ['name', 'ilike', filters.search],
+                    ['partner_id.name', 'ilike', filters.search],
+                    ['user_id.name', 'ilike', filters.search],
+                    ['shahtaj_order_booker_id.name', 'ilike', filters.search],
+                    ['create_uid.name', 'ilike', filters.search],
+                );
+            }
             if ((tab === 'orders' || tab === 'verification' || tab === 'approval_history') && filters.booker && filters.booker !== 'all') {
-                domain.push(['user_id', '=', parseInt(filters.booker)]);
+                if (filters.booker === 'distributor') {
+                    domain.push(['shahtaj_attribution', '=', 'distributor']);
+                } else {
+                    const bookerId = parseInt(filters.booker, 10);
+                    domain.push('|',
+                        ['shahtaj_order_booker_id', '=', bookerId],
+                        '&',
+                        ['shahtaj_order_booker_id', '=', false],
+                        ['user_id', '=', bookerId],
+                    );
+                }
             }
             if (tab === 'orders') {
                 if (filters.dateFrom) domain.push(['date_order', '>=', this._pktDateToUtcBounds(filters.dateFrom).start]);
@@ -1903,6 +2002,14 @@ export class OperationsBase extends Component {
                 'distance_m', 'min_distance_m', 'max_distance_m',
                 'visit_task_id', 'visit_id', 'dm_delivery_id', 'sale_order_id',
             ];
+            // Field OB/DM GPS only — hide distributor portal direct-order synthetics.
+            domain.push('|', '|', '|', '|',
+                ['visit_id', '!=', false],
+                ['dm_delivery_id', '!=', false],
+                ['visit_task_id', '!=', false],
+                ['purpose', '=', 'walk_in'],
+                ['purpose', '=', 'deliver'],
+            );
             if (filters.search) {
                 domain.push('|', '|',
                     ['shop_id.name', 'ilike', filters.search],
@@ -4526,42 +4633,60 @@ export class OperationsBase extends Component {
             this.notification.add("Please add at least one product line.", { type: "warning" });
             return;
         }
+        // Direct distributor entry (not visit / verification) requires attribution.
+        if (!form.fromVerification && !form.visit_id && !this._validateSaleOrderAttribution(form)) {
+            return;
+        }
+
+        const requestedByProduct = {};
+        const orderLines = [];
+        for (const line of form.lines) {
+            if (!line.product_id) {
+                this.notification.add("Please select a product for every order line.", { type: "warning" });
+                return;
+            }
+            const product = this.saleOrderProductOptions(line).find(
+                (p) => this.optionId(p.id) === this.optionId(line.product_id)
+            );
+            const requested = parseFloat(line.qty) || 0;
+            const productKey = String(line.product_id);
+            requestedByProduct[productKey] = (requestedByProduct[productKey] || 0) + requested;
+            const onHand = product?.qty_available;
+            if (product && onHand != null && requestedByProduct[productKey] > onHand) {
+                this.notification.add(
+                    `Not enough stock for "${product.name}". On hand: ${this._formatQty(onHand)} ${product.uom_name || 'Units'}, requested: ${this._formatQty(requestedByProduct[productKey])}.`,
+                    { type: "danger" }
+                );
+                return;
+            }
+            const lineVals = {
+                product_id: parseInt(line.product_id, 10),
+                product_uom_qty: parseFloat(line.qty) || 1,
+                name: product?.name || 'Product',
+            };
+            if (hasFinancialAccess()) {
+                lineVals.price_unit = parseFloat(line.price) || 0;
+                lineVals.tax_ids = line.tax_id ? [[6, 0, [parseInt(line.tax_id, 10)]]] : [[5, 0, 0]];
+            }
+            orderLines.push(lineVals);
+        }
+
+        if (!form.order_id) {
+            const shopName = form.partner_name || this.saleOrderShopLabel() || 'shop';
+            const creditLabel = this.saleOrderAttributionLabel(form);
+            this.showConfirm(
+                'Create Sales Order',
+                `Create order for ${shopName}?\n\nSales attribution: ${creditLabel}.\nYou will remain the portal user who entered this order.`,
+                () => this._commitSaleOrder(form, orderLines),
+            );
+            return;
+        }
+        await this._commitSaleOrder(form, orderLines);
+    }
+
+    async _commitSaleOrder(form, orderLines) {
         this.state.isSavingSaleOrder = true;
         try {
-            const requestedByProduct = {};
-            const orderLines = [];
-            for (const line of form.lines) {
-                if (!line.product_id) {
-                    this.notification.add("Please select a product for every order line.", { type: "warning" });
-                    this.state.isSavingSaleOrder = false;
-                    return;
-                }
-                const product = this.saleOrderProductOptions(line).find(
-                    (p) => this.optionId(p.id) === this.optionId(line.product_id)
-                );
-                const requested = parseFloat(line.qty) || 0;
-                const productKey = String(line.product_id);
-                requestedByProduct[productKey] = (requestedByProduct[productKey] || 0) + requested;
-                const onHand = product?.qty_available;
-                if (product && onHand != null && requestedByProduct[productKey] > onHand) {
-                    this.notification.add(
-                        `Not enough stock for "${product.name}". On hand: ${this._formatQty(onHand)} ${product.uom_name || 'Units'}, requested: ${this._formatQty(requestedByProduct[productKey])}.`,
-                        { type: "danger" }
-                    );
-                    this.state.isSavingSaleOrder = false;
-                    return;
-                }
-                const lineVals = {
-                    product_id: parseInt(line.product_id, 10),
-                    product_uom_qty: parseFloat(line.qty) || 1,
-                    name: product?.name || 'Product',
-                };
-                if (hasFinancialAccess()) {
-                    lineVals.price_unit = parseFloat(line.price) || 0;
-                    lineVals.tax_ids = line.tax_id ? [[6, 0, [parseInt(line.tax_id, 10)]]] : [[5, 0, 0]];
-                }
-                orderLines.push(lineVals);
-            }
             if (form.order_id) {
                 const fromVerification = !!form.fromVerification;
                 // Draft edit: Dist/Manager. Verification edit: approve access.
@@ -4577,9 +4702,16 @@ export class OperationsBase extends Component {
                 if (form.removed_line_ids && form.removed_line_ids.length) {
                     await this.orm.unlink("sale.order.line", form.removed_line_ids);
                 }
-                await this.orm.write("sale.order", [form.order_id], {
+                const writeVals = {
                     date_order: form.date_order,
-                });
+                };
+                if (!fromVerification && !form.visit_id && form.attribution) {
+                    writeVals.shahtaj_attribution = form.attribution;
+                    writeVals.shahtaj_order_booker_id = form.attribution === 'order_booker'
+                        ? parseInt(form.order_booker_id, 10)
+                        : false;
+                }
+                await this.orm.write("sale.order", [form.order_id], writeVals);
                 for (const line of form.lines) {
                     const product = this.saleOrderProductOptions(line).find(
                         (p) => this.optionId(p.id) === this.optionId(line.product_id)
@@ -4613,12 +4745,19 @@ export class OperationsBase extends Component {
                 }
                 return;
             }
-            await this.orm.create("sale.order", [{
+            const createVals = {
                 partner_id: parseInt(form.partner_id, 10),
                 date_order: form.date_order,
                 origin: "Distributor Portal",
+                shahtaj_attribution: form.attribution,
                 order_line: orderLines.map((lineVals) => [0, 0, lineVals]),
-            }]);
+            };
+            if (form.attribution === 'order_booker') {
+                createVals.shahtaj_order_booker_id = parseInt(form.order_booker_id, 10);
+            } else {
+                createVals.shahtaj_order_booker_id = false;
+            }
+            await this.orm.create("sale.order", [createVals]);
             this.closeSaleOrderForm({ reopen: false });
             await this.fetchActiveList();
             this.notification.add("Sales order created successfully.", { type: "success" });
@@ -4686,10 +4825,16 @@ export class OperationsBase extends Component {
                 partner_id: order.partner_id ? String(order.partner_id[0]) : "",
                 partner_name: order.shop || (order.partner_id ? order.partner_id[1] : "") || "",
                 date_order: order.date && order.date !== "Unknown" ? order.date : this.todayStr,
+                attribution: order.attribution || (order.bookerId ? 'order_booker' : ''),
+                order_booker_id: order.bookerId ? String(order.bookerId) : '',
+                visit_id: order.visitId || false,
                 lines: formLines.length ? formLines : [this._emptySaleOrderLine()],
                 removed_line_ids: [],
                 fromVerification,
             };
+            if (order.attribution === 'distributor') {
+                this.state.saleOrderForm.order_booker_id = '';
+            }
             this.state.showSaleOrderForm = true;
         } catch (error) {
             this.notification.add("Failed to open the order for editing: " + (error.data?.message || error.message), { type: "danger" });
@@ -4698,8 +4843,9 @@ export class OperationsBase extends Component {
 
     async _reopenOrderAfterEdit(orderId, { fromVerification = false } = {}) {
         const fields = [
-            "name", "partner_id", "user_id", "date_order", "amount_total", "amount_tax",
+            "name", "partner_id", "user_id", "create_uid", "date_order", "amount_total", "amount_tax",
             "state", "order_line", "invoice_status", "invoice_ids", "shahtaj_is_walk_in",
+            "shahtaj_order_booker_id", "shahtaj_attribution", "shahtaj_visit_id",
             "shahtaj_approval_state", "shahtaj_approval_reason_discount", "shahtaj_approval_reason_credit",
             "shahtaj_approval_reasons_display", "shahtaj_catalog_amount_total", "shahtaj_total_discount_amount",
             "shahtaj_discount_reasons", "shahtaj_verified_by_id", "shahtaj_verified_at",
@@ -5456,12 +5602,18 @@ export class OperationsBase extends Component {
             const rows = await this._loadMappedPrintRows("orders");
             const skuLinesByOrder = await this._loadLiveOrderSkuLines(rows);
             const financial = this.hasFinancialAccess;
-            const columns = ["Order Ref", "Shop", "Walk-in", "Shop ID", "Booker ID", "Booker", "Date", financial ? "Order Value" : "Units", "Status"];
+            const columns = [
+                "Order Ref", "Shop", "Walk-in", "Shop ID", "Attribution", "Booker ID",
+                "Entered by", "Date", financial ? "Order Value" : "Units", "Status",
+            ];
+            const bookerFilterLabel = filters.booker === "distributor"
+                ? "Distributor-generated"
+                : (filters.booker !== "all" ? this._lookupName(this.state.lookupBookers, filters.booker) : "");
             await this._openListPrint(
                 "Live Orders",
                 [
                     this._printFilter("Search", filters.search),
-                    this._printFilter("Order booker", filters.booker !== "all" ? this._lookupName(this.state.lookupBookers, filters.booker) : ""),
+                    this._printFilter("Attribution", bookerFilterLabel),
                     this._printFilter("From", filters.dateFrom),
                     this._printFilter("To", filters.dateTo),
                     this._printFilter("Status", filters.status),
@@ -5474,8 +5626,9 @@ export class OperationsBase extends Component {
                         order.shop || "",
                         order.isWalkIn ? "Yes" : "No",
                         order.shopId || "",
-                        order.bookerId || "",
                         order.booker || "",
+                        order.bookerId || "",
+                        order.enteredBy || "",
                         order.date || "",
                         financial ? (order.total || "") : `${order.items || 0} units`,
                         order.status || "",

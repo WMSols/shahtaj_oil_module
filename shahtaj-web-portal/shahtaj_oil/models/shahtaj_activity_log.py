@@ -67,6 +67,7 @@ KNOWN_OPERATIONS = (
     'visit.line.update',
     'visit.place_order',
     'visit.undo',
+    'order.create',
     'order.update',
     'order.approved',
     'order.cancelled',
