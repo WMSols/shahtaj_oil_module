@@ -52,12 +52,26 @@
                            t-att-value="this.saleOrderShopLabel()"/>
                 </t>
                 <t t-else="">
-                    <select class="form-select" t-on-change="(ev) => this.onSaleOrderShopChange(ev)">
-                        <option value="" t-att-selected="this.isSelectedId(this.state.saleOrderForm.partner_id, '')">-- Select Shop --</option>
-                        <t t-foreach="this.saleOrderShopOptions()" t-as="shop" t-key="shop.id">
-                            <option t-att-value="this.optionId(shop.id)" t-att-selected="this.isSelectedId(this.state.saleOrderForm.partner_id, shop.id)"><t t-esc="shop.name"/></option>
-                        </t>
-                    </select>
+                    <div class="input-group">
+                        <input type="text" class="form-control bg-white"
+                               readonly="readonly"
+                               t-att-value="this.state.saleOrderForm.partner_id ? this.saleOrderShopLabel() : ''"
+                               placeholder="Search and select a shop..."
+                               t-on-click="openShopSearchModal"
+                               style="cursor: pointer;"/>
+                        <button type="button" class="btn btn-outline-primary fw-bold"
+                                t-on-click="openShopSearchModal" title="Search shop">
+                            <i class="fa fa-search"/>
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary"
+                                t-if="this.state.saleOrderForm.partner_id"
+                                t-on-click="clearSaleOrderShop" title="Clear shop">
+                            <i class="fa fa-times"/>
+                        </button>
+                    </div>
+                    <small t-if="this.saleOrderShopSecondaryLabel()" class="text-muted d-block mt-1">
+                        <t t-esc="this.saleOrderShopSecondaryLabel()"/>
+                    </small>
                 </t>
             </div>
             <div class="col-md-2">
@@ -75,13 +89,29 @@
             </div>
             <div class="col-md-3" t-if="this.state.saleOrderForm.attribution === 'order_booker'">
                 <label class="small fw-bold">Order Booker <span class="text-danger">*</span></label>
-                <select class="form-select" t-on-change="(ev) => this.onSaleOrderBookerChange(ev)"
-                        t-att-disabled="this.saleOrderAttributionLocked()">
-                    <option value="" t-att-selected="this.isSelectedId(this.state.saleOrderForm.order_booker_id, '')">-- Select Order Booker --</option>
-                    <t t-foreach="this.saleOrderBookerOptions()" t-as="booker" t-key="booker.id">
-                        <option t-att-value="this.optionId(booker.id)" t-att-selected="this.isSelectedId(this.state.saleOrderForm.order_booker_id, booker.id)"><t t-esc="booker.name"/></option>
-                    </t>
-                </select>
+                <t t-if="this.saleOrderAttributionLocked()">
+                    <input type="text" class="form-control" readonly="readonly"
+                           t-att-value="this.saleOrderBookerLabel() || '—'"/>
+                </t>
+                <t t-else="">
+                    <div class="input-group">
+                        <input type="text" class="form-control bg-white"
+                               readonly="readonly"
+                               t-att-value="this.state.saleOrderForm.order_booker_id ? this.saleOrderBookerLabel() : ''"
+                               placeholder="Search and select order booker..."
+                               t-on-click="openBookerSearchModal"
+                               style="cursor: pointer;"/>
+                        <button type="button" class="btn btn-outline-primary fw-bold"
+                                t-on-click="openBookerSearchModal" title="Search order booker">
+                            <i class="fa fa-search"/>
+                        </button>
+                        <button type="button" class="btn btn-outline-secondary"
+                                t-if="this.state.saleOrderForm.order_booker_id"
+                                t-on-click="clearSaleOrderBooker" title="Clear order booker">
+                            <i class="fa fa-times"/>
+                        </button>
+                    </div>
+                </t>
             </div>
         </div>
         <div class="row g-3 mb-3">
@@ -1031,6 +1061,262 @@
     </t>
   </t>
 </t>
+<t t-if="this.state.newOrderSetupModal.open">
+<div class="position-fixed top-0 start-0 w-100 h-100 d-flex justify-content-center align-items-center"
+     style="background: rgba(15, 23, 42, 0.6); z-index: 1055; backdrop-filter: blur(4px);"
+     t-on-click="closeNewOrderSetupModal">
+    <div class="card border-0 shadow-lg rounded-4" style="width: 100%; max-width: 640px;"
+         t-on-click.stop="() => {}">
+        <div class="bg-primary text-white p-3 d-flex justify-content-between align-items-center rounded-top-4">
+            <h5 class="mb-0 fw-bold text-white">New Sales Order</h5>
+            <button type="button" class="btn btn-sm btn-light" t-on-click="closeNewOrderSetupModal"
+                    title="Close" aria-label="Close">
+                <i class="fa fa-times"></i>
+            </button>
+        </div>
+        <div class="p-4">
+            <p class="text-muted small mb-3">
+                Search and confirm the shop and (if needed) order booker, then continue to add products.
+            </p>
+
+            <div t-if="this.state.newOrderSetupModal.error"
+                 class="alert alert-danger py-2 small mb-3" role="alert">
+                <t t-esc="this.state.newOrderSetupModal.error"/>
+            </div>
+
+            <label class="small fw-bold">Shop <span class="text-danger">*</span></label>
+            <div class="input-group mb-1">
+                <input type="text" class="form-control bg-white"
+                       readonly="readonly"
+                       t-att-value="this.state.saleOrderForm.partner_id ? this.saleOrderShopLabel() : ''"
+                       placeholder="Search and select a shop..."
+                       t-on-click="openShopSearchModal"
+                       style="cursor: pointer;"/>
+                <button type="button" class="btn btn-outline-primary fw-bold"
+                        t-on-click="openShopSearchModal" title="Search shop">
+                    <i class="fa fa-search"/>
+                </button>
+                <button type="button" class="btn btn-outline-secondary"
+                        t-if="this.state.saleOrderForm.partner_id"
+                        t-on-click="clearSaleOrderShop" title="Clear shop">
+                    <i class="fa fa-times"/>
+                </button>
+            </div>
+            <small class="text-muted d-block mb-3" style="min-height: 1.1rem;">
+                <t t-esc="this.saleOrderShopSecondaryLabel()"/>
+            </small>
+
+            <label class="small fw-bold">Order Date</label>
+            <input type="date" class="form-control mb-3" t-model="this.state.saleOrderForm.date_order"/>
+
+            <label class="small fw-bold">Sales Attribution <span class="text-danger">*</span></label>
+            <select class="form-select mb-3" t-on-change="(ev) => this.onSaleOrderAttributionChange(ev)">
+                <option value="" t-att-selected="!this.state.saleOrderForm.attribution">-- Select --</option>
+                <option value="order_booker" t-att-selected="this.state.saleOrderForm.attribution === 'order_booker'">Order Booker</option>
+                <option value="distributor" t-att-selected="this.state.saleOrderForm.attribution === 'distributor'">Distributor-generated</option>
+            </select>
+
+            <t t-if="this.state.saleOrderForm.attribution === 'order_booker'">
+                <label class="small fw-bold">Order Booker <span class="text-danger">*</span></label>
+                <div class="input-group mb-3">
+                    <input type="text" class="form-control bg-white"
+                           readonly="readonly"
+                           t-att-value="this.state.saleOrderForm.order_booker_id ? this.saleOrderBookerLabel() : ''"
+                           placeholder="Search and select order booker..."
+                           t-on-click="openBookerSearchModal"
+                           style="cursor: pointer;"/>
+                    <button type="button" class="btn btn-outline-primary fw-bold"
+                            t-on-click="openBookerSearchModal" title="Search order booker">
+                        <i class="fa fa-search"/>
+                    </button>
+                    <button type="button" class="btn btn-outline-secondary"
+                            t-if="this.state.saleOrderForm.order_booker_id"
+                            t-on-click="clearSaleOrderBooker" title="Clear order booker">
+                        <i class="fa fa-times"/>
+                    </button>
+                </div>
+            </t>
+
+            <p class="text-muted small mb-3">
+                You remain the portal user who creates the order. Attribution only controls sales credit.
+            </p>
+
+            <div class="d-flex justify-content-end gap-2">
+                <button type="button" class="btn btn-light border fw-bold" t-on-click="closeNewOrderSetupModal">
+                    Cancel
+                </button>
+                <button type="button" class="btn btn-primary fw-bold text-white" t-on-click="continueNewOrderSetup">
+                    Continue to Order Lines
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+</t>
+
+<t t-if="this.state.shopSearchModal.open">
+<div class="position-fixed top-0 start-0 w-100 h-100 d-flex justify-content-center align-items-center"
+     style="background: rgba(15, 23, 42, 0.6); z-index: 1070; backdrop-filter: blur(4px);"
+     t-on-click="closeShopSearchModal">
+    <div class="card border-0 shadow-lg rounded-4" style="width: 100%; max-width: 640px; max-height: 85vh;"
+         t-on-click.stop="() => {}">
+        <div class="bg-primary text-white p-3 d-flex justify-content-between align-items-center rounded-top-4">
+            <h5 class="mb-0 fw-bold text-white">Search Shop / Customer</h5>
+            <button type="button" class="btn btn-sm btn-light" t-on-click="closeShopSearchModal"
+                    title="Close" aria-label="Close">
+                <i class="fa fa-times"></i>
+            </button>
+        </div>
+        <div class="p-4 d-flex flex-column" style="min-height: 0; max-height: calc(85vh - 64px);">
+            <label class="small fw-bold">Shop name</label>
+            <input type="text" class="form-control mb-2"
+                   t-att-value="this.state.shopSearchModal.query"
+                   t-on-input="onShopSearchQueryInput"
+                   placeholder="Type 2+ letters (name, owner, area/route)..."/>
+            <p class="text-muted small mb-3">
+                Matching approved shops only. Select a row, then confirm — nothing is chosen automatically.
+            </p>
+
+            <div t-if="this.state.shopSearchModal.error"
+                 class="alert alert-danger py-2 small mb-3" role="alert">
+                <t t-esc="this.state.shopSearchModal.error"/>
+            </div>
+
+            <div class="flex-grow-1 overflow-auto border rounded-3 bg-white mb-3" style="min-height: 180px;">
+                <t t-if="this.state.shopSearchModal.loading">
+                    <div class="p-4 text-center text-muted">
+                        <span class="spinner-border spinner-border-sm me-2"/> Searching...
+                    </div>
+                </t>
+                <t t-elif="!this.state.shopSearchModal.searched">
+                    <div class="p-4 text-center text-muted small">
+                        Type at least 2 characters to search the customer database.
+                    </div>
+                </t>
+                <t t-elif="!this.state.shopSearchModal.results.length">
+                    <div class="p-4 text-center text-muted fw-bold">
+                        No matching customer found
+                    </div>
+                </t>
+                <t t-else="">
+                    <div class="list-group list-group-flush">
+                        <t t-foreach="this.state.shopSearchModal.results" t-as="shop" t-key="shop.id">
+                            <button type="button"
+                                    t-attf-class="list-group-item list-group-item-action text-start py-3 #{this.isSelectedId(this.state.shopSearchModal.highlightId, shop.id) ? 'active' : ''}"
+                                    t-on-click="() => this.highlightShopSearchResult(shop.id)"
+                                    t-on-dblclick="() => { this.highlightShopSearchResult(shop.id); this.confirmShopSearchSelection(); }">
+                                <div class="fw-bold"><t t-esc="shop.name"/></div>
+                                <div t-attf-class="small #{this.isSelectedId(this.state.shopSearchModal.highlightId, shop.id) ? 'text-white-50' : 'text-muted'}">
+                                    <t t-if="shop.location"><t t-esc="shop.location"/></t>
+                                    <t t-if="shop.owner">
+                                        <t t-if="shop.location"> · </t>Owner: <t t-esc="shop.owner"/>
+                                    </t>
+                                    <t t-if="shop.phone">
+                                        <t t-if="shop.location or shop.owner"> · </t><t t-esc="shop.phone"/>
+                                    </t>
+                                    <t t-if="!shop.location and !shop.owner and !shop.phone">No area details</t>
+                                </div>
+                            </button>
+                        </t>
+                    </div>
+                </t>
+            </div>
+
+            <div class="d-flex justify-content-end gap-2">
+                <button type="button" class="btn btn-light border fw-bold" t-on-click="closeShopSearchModal">
+                    Cancel
+                </button>
+                <button type="button" class="btn btn-primary fw-bold text-white"
+                        t-on-click="confirmShopSearchSelection"
+                        t-att-disabled="!this.state.shopSearchModal.highlightId">
+                    Select Shop
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+</t>
+
+<t t-if="this.state.bookerSearchModal.open">
+<div class="position-fixed top-0 start-0 w-100 h-100 d-flex justify-content-center align-items-center"
+     style="background: rgba(15, 23, 42, 0.6); z-index: 1070; backdrop-filter: blur(4px);"
+     t-on-click="closeBookerSearchModal">
+    <div class="card border-0 shadow-lg rounded-4" style="width: 100%; max-width: 640px; max-height: 85vh;"
+         t-on-click.stop="() => {}">
+        <div class="bg-primary text-white p-3 d-flex justify-content-between align-items-center rounded-top-4">
+            <h5 class="mb-0 fw-bold text-white">Search Order Booker</h5>
+            <button type="button" class="btn btn-sm btn-light" t-on-click="closeBookerSearchModal"
+                    title="Close" aria-label="Close">
+                <i class="fa fa-times"></i>
+            </button>
+        </div>
+        <div class="p-4 d-flex flex-column" style="min-height: 0; max-height: calc(85vh - 64px);">
+            <label class="small fw-bold">Name or login</label>
+            <input type="text" class="form-control mb-2"
+                   t-att-value="this.state.bookerSearchModal.query"
+                   t-on-input="onBookerSearchQueryInput"
+                   placeholder="Type 2+ letters (name or login)..."/>
+            <p class="text-muted small mb-3">
+                Active order bookers only. Select a row, then confirm — nothing is chosen automatically.
+            </p>
+
+            <div t-if="this.state.bookerSearchModal.error"
+                 class="alert alert-danger py-2 small mb-3" role="alert">
+                <t t-esc="this.state.bookerSearchModal.error"/>
+            </div>
+
+            <div class="flex-grow-1 overflow-auto border rounded-3 bg-white mb-3" style="min-height: 180px;">
+                <t t-if="this.state.bookerSearchModal.loading">
+                    <div class="p-4 text-center text-muted">
+                        <span class="spinner-border spinner-border-sm me-2"/> Searching...
+                    </div>
+                </t>
+                <t t-elif="!this.state.bookerSearchModal.searched">
+                    <div class="p-4 text-center text-muted small">
+                        Type at least 2 characters to search order bookers.
+                    </div>
+                </t>
+                <t t-elif="!this.state.bookerSearchModal.results.length">
+                    <div class="p-4 text-center text-muted fw-bold">
+                        No matching order booker found
+                    </div>
+                </t>
+                <t t-else="">
+                    <div class="list-group list-group-flush">
+                        <t t-foreach="this.state.bookerSearchModal.results" t-as="booker" t-key="booker.id">
+                            <button type="button"
+                                    t-attf-class="list-group-item list-group-item-action text-start py-3 #{this.isSelectedId(this.state.bookerSearchModal.highlightId, booker.id) ? 'active' : ''}"
+                                    t-on-click="() => this.highlightBookerSearchResult(booker.id)"
+                                    t-on-dblclick="() => { this.highlightBookerSearchResult(booker.id); this.confirmBookerSearchSelection(); }">
+                                <div class="fw-bold"><t t-esc="booker.name"/></div>
+                                <div t-attf-class="small #{this.isSelectedId(this.state.bookerSearchModal.highlightId, booker.id) ? 'text-white-50' : 'text-muted'}">
+                                    <t t-if="booker.login">Login: <t t-esc="booker.login"/></t>
+                                    <t t-if="booker.code">
+                                        <t t-if="booker.login"> · </t>Code: <t t-esc="booker.code"/>
+                                    </t>
+                                    <t t-if="!booker.login and !booker.code">No login details</t>
+                                </div>
+                            </button>
+                        </t>
+                    </div>
+                </t>
+            </div>
+
+            <div class="d-flex justify-content-end gap-2">
+                <button type="button" class="btn btn-light border fw-bold" t-on-click="closeBookerSearchModal">
+                    Cancel
+                </button>
+                <button type="button" class="btn btn-primary fw-bold text-white"
+                        t-on-click="confirmBookerSearchSelection"
+                        t-att-disabled="!this.state.bookerSearchModal.highlightId">
+                    Select Order Booker
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+</t>
+
 <t t-if="this.state.showRejectModal">
 <div class="position-fixed top-0 start-0 w-100 h-100 d-flex justify-content-center align-items-center" style="background: rgba(15, 23, 42, 0.6); z-index: 1060; backdrop-filter: blur(4px);">
     <div class="card border-0 shadow-lg rounded-4" style="width: 100%; max-width: 520px;">

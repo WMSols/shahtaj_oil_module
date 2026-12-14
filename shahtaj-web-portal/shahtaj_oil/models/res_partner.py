@@ -730,6 +730,16 @@ class ResPartner(models.Model):
                 'legacy_balance_move_id': move.id,
             })
 
+    def _shahtaj_assert_shop_name_unique(self, name, exclude_ids=None):
+        """Active Shahtaj shops: unique display name (create / rename)."""
+        self.env['shahtaj.name.unique.mixin']._shahtaj_assert_entity_name_available(
+            model_name='res.partner',
+            name=name,
+            entity_label=_('Shop'),
+            extra_domain=[('is_shahtaj_shop', '=', True)],
+            exclude_ids=exclude_ids,
+        )
+
     @api.model_create_multi
     def create(self, vals_list):
         prepared = [
@@ -750,6 +760,8 @@ class ResPartner(models.Model):
                     vals['shahtaj_field_verified'] = True
                     vals['shahtaj_field_verified_at'] = fields.Datetime.now()
                     vals['shahtaj_field_verified_by_id'] = self.env.user.id
+            if vals.get('is_shahtaj_shop'):
+                self._shahtaj_assert_shop_name_unique(vals.get('name'))
         partners = super().create(prepared)
         shop_partners = partners.filtered('is_shahtaj_shop')
         # Ensure primary route_id/zone_id match route_ids after create.
@@ -780,6 +792,27 @@ class ResPartner(models.Model):
         return partners
 
     def write(self, vals):
+        if 'name' in vals:
+            new_name = vals['name']
+            for partner in self.filtered('is_shahtaj_shop'):
+                if (new_name or '').strip().lower() != (partner.name or '').strip().lower():
+                    self._shahtaj_assert_shop_name_unique(
+                        new_name, exclude_ids=partner.ids,
+                    )
+            # Becoming a shop (flag flipped) — treat like create name check.
+            becoming = self.filtered(
+                lambda p: not p.is_shahtaj_shop and vals.get('is_shahtaj_shop')
+            )
+            if becoming and vals.get('is_shahtaj_shop'):
+                self._shahtaj_assert_shop_name_unique(
+                    new_name if 'name' in vals else becoming[:1].name,
+                    exclude_ids=becoming.ids,
+                )
+        elif vals.get('is_shahtaj_shop'):
+            for partner in self.filtered(lambda p: not p.is_shahtaj_shop):
+                self._shahtaj_assert_shop_name_unique(
+                    partner.name, exclude_ids=partner.ids,
+                )
         if vals.get('active') is True:
             for partner in self.filtered('is_shahtaj_shop'):
                 # Prefer any linked route; fall back to primary route_id.

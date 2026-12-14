@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Distributor wizard: create a new delivery man login with the delivery man security group."""
 from odoo import _, api, fields, models
-from odoo.exceptions import UserError
+from odoo.exceptions import UserError, ValidationError
 
 
 class ShahtajCreateDeliveryManWizard(models.TransientModel):
@@ -25,6 +25,17 @@ class ShahtajCreateDeliveryManWizard(models.TransientModel):
             ]):
                 raise UserError(_('Login "%s" is already used.', wizard.login))
 
+    def _shahtaj_assert_dm_name_unique(self):
+        """Active delivery men: unique full name on create (existing kept)."""
+        self.ensure_one()
+        dm_group = self.env.ref('shahtaj_oil.group_shahtaj_delivery_man')
+        self.env['shahtaj.name.unique.mixin']._shahtaj_assert_entity_name_available(
+            model_name='res.users',
+            name=self.name,
+            entity_label=_('Delivery man'),
+            extra_domain=[('group_ids', 'in', dm_group.id)],
+        )
+
     def action_create_delivery_man(self):
         self.ensure_one()
         dm_group = self.env.ref('shahtaj_oil.group_shahtaj_delivery_man')
@@ -33,6 +44,10 @@ class ShahtajCreateDeliveryManWizard(models.TransientModel):
         ], limit=1)
         if existing:
             raise UserError(_('Login "%s" is already used.', self.login))
+        try:
+            self._shahtaj_assert_dm_name_unique()
+        except ValidationError as err:
+            raise UserError(err.args[0]) from err
 
         user = self.env['res.users'].sudo().create({
             'name': self.name,

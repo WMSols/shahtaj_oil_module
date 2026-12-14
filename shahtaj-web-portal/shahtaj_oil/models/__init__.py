@@ -4,6 +4,7 @@
 from . import shahtaj_gps
 from . import shahtaj_gps_attempt
 from . import shahtaj_territory_sync
+from . import shahtaj_name_unique
 from . import shahtaj_zone
 from . import shahtaj_route
 from . import res_partner

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Sales zone — top level of territory (managed by distributor)."""
-from odoo import api, fields, models
+from odoo import _, api, fields, models
 from odoo.exceptions import ValidationError
 
 
@@ -31,6 +31,14 @@ class ShahtajZone(models.Model):
             if not zone.name or not zone.name.strip():
                 raise ValidationError('Zone name is required.')
 
+    def _shahtaj_assert_zone_name_unique(self, name, exclude_ids=None):
+        self.env['shahtaj.name.unique.mixin']._shahtaj_assert_entity_name_available(
+            model_name='shahtaj.zone',
+            name=name,
+            entity_label=_('Zone'),
+            exclude_ids=exclude_ids,
+        )
+
     def _shahtaj_is_operational_for_booker(self):
         self.ensure_one()
         return bool(self.active)
@@ -53,6 +61,13 @@ class ShahtajZone(models.Model):
         }
 
     def write(self, vals):
+        if 'name' in vals:
+            for zone in self:
+                new_name = vals['name']
+                if (new_name or '').strip().lower() != (zone.name or '').strip().lower():
+                    self._shahtaj_assert_zone_name_unique(
+                        new_name, exclude_ids=zone.ids,
+                    )
         if vals.get('active') is False:
             today = fields.Date.context_today(self)
             for zone in self:
@@ -79,6 +94,8 @@ class ShahtajZone(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        for vals in vals_list:
+            self._shahtaj_assert_zone_name_unique(vals.get('name'))
         zones = super().create(vals_list)
         Log = self.env['shahtaj.activity.log']
         for zone in zones:

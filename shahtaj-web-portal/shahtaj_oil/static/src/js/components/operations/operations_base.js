@@ -141,6 +141,32 @@ export class OperationsBase extends Component {
             isRejectingOrder: false,
             showRejectModal: false,
             rejectReason: '',
+            shopSearchModal: {
+                open: false,
+                query: '',
+                results: [],
+                loading: false,
+                searched: false,
+                error: '',
+                highlightId: null,
+            },
+            _shopSearchToken: 0,
+            _shopSearchTimer: null,
+            bookerSearchModal: {
+                open: false,
+                query: '',
+                results: [],
+                loading: false,
+                searched: false,
+                error: '',
+                highlightId: null,
+            },
+            _bookerSearchToken: 0,
+            _bookerSearchTimer: null,
+            newOrderSetupModal: {
+                open: false,
+                error: '',
+            },
             showCreditOverride: false,
             creditOverride: {
                 orderId: null,
@@ -365,9 +391,11 @@ export class OperationsBase extends Component {
             order_name: '',
             partner_id: '',
             partner_name: '',
+            partner_location: '',
             date_order: this.todayStr,
             attribution: '', // 'order_booker' | 'distributor'
             order_booker_id: '',
+            order_booker_name: '',
             visit_id: false,
             lines: [this._emptySaleOrderLine()],
             removed_line_ids: [],
@@ -389,11 +417,29 @@ export class OperationsBase extends Component {
         this.state.saleOrderForm.attribution = value;
         if (value !== 'order_booker') {
             this.state.saleOrderForm.order_booker_id = '';
+            this.state.saleOrderForm.order_booker_name = '';
+        }
+        if (this.state.newOrderSetupModal) {
+            this.state.newOrderSetupModal.error = '';
         }
     }
 
     onSaleOrderBookerChange(ev) {
+        // Legacy select handler; booker picker uses confirmBookerSearchSelection.
         this.state.saleOrderForm.order_booker_id = this.optionId(ev.target.value);
+        this.state.saleOrderForm.order_booker_name = '';
+    }
+
+    saleOrderBookerLabel() {
+        const selected = this.optionId(this.state.saleOrderForm.order_booker_id);
+        if (!selected) return '';
+        if (this.state.saleOrderForm.order_booker_name) {
+            return this.state.saleOrderForm.order_booker_name;
+        }
+        const match = (this.state.lookupBookers || []).find(
+            (b) => this.optionId(b.id) === selected,
+        );
+        return (match && match.name) || selected;
     }
 
     saleOrderAttributionLabel(form = this.state.saleOrderForm) {
@@ -4517,16 +4563,59 @@ export class OperationsBase extends Component {
     }
 
     async openSaleOrderForm() {
+        // New orders start in setup modal (searchable shop + attribution + OB).
         this.state.selectedOrder = null;
         this.state.saleOrderForm = this._emptySaleOrderForm();
-        this.state.showSaleOrderForm = true;
+        this.state.showSaleOrderForm = false;
+        this._resetShopSearchModal();
+        this._resetBookerSearchModal();
+        this.state.newOrderSetupModal = { open: true, error: '' };
         await this.loadSaleOrderCatalog();
+    }
+
+    closeNewOrderSetupModal() {
+        this._resetShopSearchModal();
+        this._resetBookerSearchModal();
+        this.state.newOrderSetupModal = { open: false, error: '' };
+        // Only clear draft if the lines form was never opened.
+        if (!this.state.showSaleOrderForm) {
+            this.state.saleOrderForm = this._emptySaleOrderForm();
+        }
+    }
+
+    continueNewOrderSetup() {
+        const form = this.state.saleOrderForm;
+        if (!form.partner_id) {
+            this.state.newOrderSetupModal.error = 'Please search and select a shop.';
+            this.notification.add(this.state.newOrderSetupModal.error, { type: 'warning' });
+            return;
+        }
+        if (!form.attribution) {
+            this.state.newOrderSetupModal.error = 'Please choose sales attribution.';
+            this.notification.add(this.state.newOrderSetupModal.error, { type: 'warning' });
+            return;
+        }
+        if (form.attribution === 'order_booker' && !form.order_booker_id) {
+            this.state.newOrderSetupModal.error = 'Please search and select an order booker.';
+            this.notification.add(this.state.newOrderSetupModal.error, { type: 'warning' });
+            return;
+        }
+        if (!form.date_order) {
+            form.date_order = this.todayStr;
+        }
+        this._resetShopSearchModal();
+        this._resetBookerSearchModal();
+        this.state.newOrderSetupModal = { open: false, error: '' };
+        this.state.showSaleOrderForm = true;
     }
 
     closeSaleOrderForm(options = {}) {
         const reopen = options.reopen !== false;
         const fromVerification = !!(this.state.saleOrderForm && this.state.saleOrderForm.fromVerification);
         const editedId = this.state.saleOrderForm && this.state.saleOrderForm.order_id;
+        this._resetShopSearchModal();
+        this._resetBookerSearchModal();
+        this.state.newOrderSetupModal = { open: false, error: '' };
         this.state.showSaleOrderForm = false;
         this.state.saleOrderForm = this._emptySaleOrderForm();
         // X / cancel during verification edit: return to that order on Needs Verification.
@@ -4538,21 +4627,328 @@ export class OperationsBase extends Component {
         }
     }
 
-    saleOrderShopOptions() {
-        const list = this.state.lookupShops || [];
-        const selected = this.optionId(this.state.saleOrderForm.partner_id);
-        if (!selected || list.some((shop) => this.optionId(shop.id) === selected)) {
-            return list;
-        }
-        const name = this.state.saleOrderForm.partner_name || "Shop";
-        return [{ id: selected, name }, ...list];
-    }
-
     saleOrderShopLabel() {
         const selected = this.optionId(this.state.saleOrderForm.partner_id);
         if (!selected) return "—";
-        const match = (this.state.lookupShops || []).find((shop) => this.optionId(shop.id) === selected);
-        return (match && match.name) || this.state.saleOrderForm.partner_name || selected;
+        return this.state.saleOrderForm.partner_name || selected;
+    }
+
+    saleOrderShopSecondaryLabel() {
+        return (this.state.saleOrderForm.partner_location || "").trim();
+    }
+
+    _resetShopSearchModal() {
+        if (this.state._shopSearchTimer) {
+            clearTimeout(this.state._shopSearchTimer);
+            this.state._shopSearchTimer = null;
+        }
+        this.state._shopSearchToken += 1;
+        this.state.shopSearchModal = {
+            open: false,
+            query: '',
+            results: [],
+            loading: false,
+            searched: false,
+            error: '',
+            highlightId: null,
+        };
+    }
+
+    openShopSearchModal() {
+        if (this.state.saleOrderForm.order_id) return;
+        // Don't stack under an open booker search.
+        this._resetBookerSearchModal();
+        if (this.state._shopSearchTimer) {
+            clearTimeout(this.state._shopSearchTimer);
+            this.state._shopSearchTimer = null;
+        }
+        this.state._shopSearchToken += 1;
+        this.state.shopSearchModal = {
+            open: true,
+            query: '',
+            results: [],
+            loading: false,
+            searched: false,
+            error: '',
+            highlightId: null,
+        };
+        if (this.state.newOrderSetupModal) {
+            this.state.newOrderSetupModal.error = '';
+        }
+    }
+
+    closeShopSearchModal() {
+        this._resetShopSearchModal();
+    }
+
+    onShopSearchQueryInput(ev) {
+        const query = (ev && ev.target && ev.target.value) || '';
+        this.state.shopSearchModal.query = query;
+        this.state.shopSearchModal.error = '';
+        this.state.shopSearchModal.highlightId = null;
+        if (this.state._shopSearchTimer) {
+            clearTimeout(this.state._shopSearchTimer);
+            this.state._shopSearchTimer = null;
+        }
+        const trimmed = query.trim();
+        if (trimmed.length < 2) {
+            this.state.shopSearchModal.results = [];
+            this.state.shopSearchModal.searched = false;
+            this.state.shopSearchModal.loading = false;
+            return;
+        }
+        this.state.shopSearchModal.loading = true;
+        this.state._shopSearchTimer = setTimeout(() => {
+            this.state._shopSearchTimer = null;
+            this._runShopSearch(trimmed);
+        }, 300);
+    }
+
+    async _runShopSearch(rawQuery) {
+        const query = (rawQuery || '').trim();
+        const token = ++this.state._shopSearchToken;
+        if (!this.state.shopSearchModal.open) return;
+        if (query.length < 2) {
+            this.state.shopSearchModal.loading = false;
+            this.state.shopSearchModal.searched = false;
+            this.state.shopSearchModal.results = [];
+            return;
+        }
+        this.state.shopSearchModal.loading = true;
+        this.state.shopSearchModal.error = '';
+        try {
+            const rows = await this.orm.searchRead(
+                "res.partner",
+                [
+                    ["is_shahtaj_shop", "=", true],
+                    ["shop_approval_state", "=", "approved"],
+                    ["active", "=", true],
+                    "|",
+                    "|",
+                    "|",
+                    ["name", "ilike", query],
+                    ["owner_name", "ilike", query],
+                    ["zone_id.name", "ilike", query],
+                    ["street", "ilike", query],
+                ],
+                [
+                    "id", "name", "owner_name", "zone_id",
+                    "shahtaj_routes_display", "street", "phone",
+                ],
+                { limit: 30, order: "name asc, id asc" },
+            );
+            if (token !== this.state._shopSearchToken || !this.state.shopSearchModal.open) return;
+            this.state.shopSearchModal.results = (rows || []).map((shop) => {
+                const zone = shop.zone_id ? shop.zone_id[1] : "";
+                const routes = (shop.shahtaj_routes_display || "").trim();
+                const street = (shop.street || "").trim();
+                const locationParts = [zone, routes || street].filter(Boolean);
+                return {
+                    id: shop.id,
+                    name: shop.name || "Shop",
+                    owner: shop.owner_name || "",
+                    phone: shop.phone || "",
+                    location: locationParts.join(" · "),
+                    zone,
+                };
+            });
+            this.state.shopSearchModal.searched = true;
+            this.state.shopSearchModal.highlightId = null;
+        } catch (error) {
+            if (token !== this.state._shopSearchToken || !this.state.shopSearchModal.open) return;
+            this.state.shopSearchModal.results = [];
+            this.state.shopSearchModal.searched = true;
+            this.state.shopSearchModal.highlightId = null;
+            this.state.shopSearchModal.error =
+                (error.data && error.data.message) || error.message || "Search failed. Try again.";
+        } finally {
+            if (token === this.state._shopSearchToken) {
+                this.state.shopSearchModal.loading = false;
+            }
+        }
+    }
+
+    highlightShopSearchResult(shopId) {
+        this.state.shopSearchModal.highlightId = this.optionId(shopId);
+    }
+
+    confirmShopSearchSelection() {
+        const modal = this.state.shopSearchModal;
+        const selectedId = this.optionId(modal.highlightId);
+        if (!selectedId) {
+            this.notification.add("Select a shop from the list before confirming.", { type: "warning" });
+            return;
+        }
+        const match = (modal.results || []).find((shop) => this.optionId(shop.id) === selectedId);
+        if (!match) {
+            this.notification.add("Select a shop from the list before confirming.", { type: "warning" });
+            return;
+        }
+        this.state.saleOrderForm.partner_id = selectedId;
+        this.state.saleOrderForm.partner_name = match.name || "";
+        this.state.saleOrderForm.partner_location = match.location || "";
+        if (this.state.newOrderSetupModal) {
+            this.state.newOrderSetupModal.error = '';
+        }
+        this.closeShopSearchModal();
+    }
+
+    clearSaleOrderShop() {
+        if (this.state.saleOrderForm.order_id) return;
+        this.state.saleOrderForm.partner_id = "";
+        this.state.saleOrderForm.partner_name = "";
+        this.state.saleOrderForm.partner_location = "";
+        if (this.state.newOrderSetupModal) {
+            this.state.newOrderSetupModal.error = '';
+        }
+    }
+
+    _resetBookerSearchModal() {
+        if (this.state._bookerSearchTimer) {
+            clearTimeout(this.state._bookerSearchTimer);
+            this.state._bookerSearchTimer = null;
+        }
+        this.state._bookerSearchToken += 1;
+        this.state.bookerSearchModal = {
+            open: false,
+            query: '',
+            results: [],
+            loading: false,
+            searched: false,
+            error: '',
+            highlightId: null,
+        };
+    }
+
+    openBookerSearchModal() {
+        if (this.saleOrderAttributionLocked()) return;
+        this._resetShopSearchModal();
+        if (this.state._bookerSearchTimer) {
+            clearTimeout(this.state._bookerSearchTimer);
+            this.state._bookerSearchTimer = null;
+        }
+        this.state._bookerSearchToken += 1;
+        this.state.bookerSearchModal = {
+            open: true,
+            query: '',
+            results: [],
+            loading: false,
+            searched: false,
+            error: '',
+            highlightId: null,
+        };
+        if (this.state.newOrderSetupModal) {
+            this.state.newOrderSetupModal.error = '';
+        }
+    }
+
+    closeBookerSearchModal() {
+        this._resetBookerSearchModal();
+    }
+
+    onBookerSearchQueryInput(ev) {
+        const query = (ev && ev.target && ev.target.value) || '';
+        this.state.bookerSearchModal.query = query;
+        this.state.bookerSearchModal.error = '';
+        this.state.bookerSearchModal.highlightId = null;
+        if (this.state._bookerSearchTimer) {
+            clearTimeout(this.state._bookerSearchTimer);
+            this.state._bookerSearchTimer = null;
+        }
+        const trimmed = query.trim();
+        if (trimmed.length < 2) {
+            this.state.bookerSearchModal.results = [];
+            this.state.bookerSearchModal.searched = false;
+            this.state.bookerSearchModal.loading = false;
+            return;
+        }
+        this.state.bookerSearchModal.loading = true;
+        this.state._bookerSearchTimer = setTimeout(() => {
+            this.state._bookerSearchTimer = null;
+            this._runBookerSearch(trimmed);
+        }, 300);
+    }
+
+    async _runBookerSearch(rawQuery) {
+        const query = (rawQuery || '').trim();
+        const token = ++this.state._bookerSearchToken;
+        if (!this.state.bookerSearchModal.open) return;
+        if (query.length < 2) {
+            this.state.bookerSearchModal.loading = false;
+            this.state.bookerSearchModal.searched = false;
+            this.state.bookerSearchModal.results = [];
+            return;
+        }
+        this.state.bookerSearchModal.loading = true;
+        this.state.bookerSearchModal.error = '';
+        try {
+            const rows = await this.orm.searchRead(
+                "res.users",
+                [
+                    ["shahtaj_is_order_booker", "=", true],
+                    ["active", "=", true],
+                    "|",
+                    ["name", "ilike", query],
+                    ["login", "ilike", query],
+                ],
+                ["id", "name", "login", "shahtaj_employee_code"],
+                { limit: 30, order: "name asc, id asc" },
+            );
+            if (token !== this.state._bookerSearchToken || !this.state.bookerSearchModal.open) return;
+            this.state.bookerSearchModal.results = (rows || []).map((booker) => ({
+                id: booker.id,
+                name: booker.name || "Order Booker",
+                login: booker.login || "",
+                code: booker.shahtaj_employee_code || "",
+            }));
+            this.state.bookerSearchModal.searched = true;
+            this.state.bookerSearchModal.highlightId = null;
+        } catch (error) {
+            if (token !== this.state._bookerSearchToken || !this.state.bookerSearchModal.open) return;
+            this.state.bookerSearchModal.results = [];
+            this.state.bookerSearchModal.searched = true;
+            this.state.bookerSearchModal.highlightId = null;
+            this.state.bookerSearchModal.error =
+                (error.data && error.data.message) || error.message || "Search failed. Try again.";
+        } finally {
+            if (token === this.state._bookerSearchToken) {
+                this.state.bookerSearchModal.loading = false;
+            }
+        }
+    }
+
+    highlightBookerSearchResult(bookerId) {
+        this.state.bookerSearchModal.highlightId = this.optionId(bookerId);
+    }
+
+    confirmBookerSearchSelection() {
+        const modal = this.state.bookerSearchModal;
+        const selectedId = this.optionId(modal.highlightId);
+        if (!selectedId) {
+            this.notification.add("Select an order booker from the list before confirming.", { type: "warning" });
+            return;
+        }
+        const match = (modal.results || []).find((booker) => this.optionId(booker.id) === selectedId);
+        if (!match) {
+            this.notification.add("Select an order booker from the list before confirming.", { type: "warning" });
+            return;
+        }
+        this.state.saleOrderForm.attribution = 'order_booker';
+        this.state.saleOrderForm.order_booker_id = selectedId;
+        this.state.saleOrderForm.order_booker_name = match.name || "";
+        if (this.state.newOrderSetupModal) {
+            this.state.newOrderSetupModal.error = '';
+        }
+        this.closeBookerSearchModal();
+    }
+
+    clearSaleOrderBooker() {
+        if (this.saleOrderAttributionLocked()) return;
+        this.state.saleOrderForm.order_booker_id = "";
+        this.state.saleOrderForm.order_booker_name = "";
+        if (this.state.newOrderSetupModal) {
+            this.state.newOrderSetupModal.error = '';
+        }
     }
 
     saleOrderProductOptions(line) {
@@ -4572,11 +4968,10 @@ export class OperationsBase extends Component {
     }
 
     onSaleOrderShopChange(ev) {
+        // Legacy select handler kept for safety; shop picker uses confirmShopSearchSelection.
         this.state.saleOrderForm.partner_id = this.optionId(ev.target.value);
-        const match = (this.state.lookupShops || []).find(
-            (shop) => this.optionId(shop.id) === this.state.saleOrderForm.partner_id
-        );
-        this.state.saleOrderForm.partner_name = match ? match.name : "";
+        this.state.saleOrderForm.partner_name = "";
+        this.state.saleOrderForm.partner_location = "";
     }
 
     addSaleOrderLine() {
@@ -4824,9 +5219,11 @@ export class OperationsBase extends Component {
                 order_name: order.id,
                 partner_id: order.partner_id ? String(order.partner_id[0]) : "",
                 partner_name: order.shop || (order.partner_id ? order.partner_id[1] : "") || "",
+                partner_location: "",
                 date_order: order.date && order.date !== "Unknown" ? order.date : this.todayStr,
                 attribution: order.attribution || (order.bookerId ? 'order_booker' : ''),
                 order_booker_id: order.bookerId ? String(order.bookerId) : '',
+                order_booker_name: order.booker || "",
                 visit_id: order.visitId || false,
                 lines: formLines.length ? formLines : [this._emptySaleOrderLine()],
                 removed_line_ids: [],
@@ -4834,6 +5231,7 @@ export class OperationsBase extends Component {
             };
             if (order.attribution === 'distributor') {
                 this.state.saleOrderForm.order_booker_id = '';
+                this.state.saleOrderForm.order_booker_name = '';
             }
             this.state.showSaleOrderForm = true;
         } catch (error) {

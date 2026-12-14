@@ -191,6 +191,18 @@ class ShahtajRoute(models.Model):
             for booker in bookers:
                 Task._auto_generate_window(order_booker=booker)
 
+    def _shahtaj_assert_route_name_unique(self, name, zone_id, exclude_ids=None):
+        """Active routes: unique name within the same zone (create / rename)."""
+        if not zone_id:
+            return
+        self.env['shahtaj.name.unique.mixin']._shahtaj_assert_entity_name_available(
+            model_name='shahtaj.route',
+            name=name,
+            entity_label=_('Route'),
+            extra_domain=[('zone_id', '=', zone_id)],
+            exclude_ids=exclude_ids,
+        )
+
     def write(self, vals):
         restoring = vals.get('active') is True
         archiving = vals.get('active') is False
@@ -201,6 +213,24 @@ class ShahtajRoute(models.Model):
                     self._shahtaj_raise_restore_parent_error(
                         _('route'),
                         zone.display_name,
+                    )
+        # Rename / move-zone only — do not re-check unchanged existing duplicates.
+        if 'name' in vals or 'zone_id' in vals:
+            for route in self:
+                new_name = vals['name'] if 'name' in vals else route.name
+                new_zone = vals['zone_id'] if 'zone_id' in vals else route.zone_id.id
+                name_changed = (
+                    'name' in vals
+                    and (new_name or '').strip().lower()
+                    != (route.name or '').strip().lower()
+                )
+                zone_changed = (
+                    'zone_id' in vals
+                    and (new_zone or False) != (route.zone_id.id or False)
+                )
+                if name_changed or zone_changed:
+                    self._shahtaj_assert_route_name_unique(
+                        new_name, new_zone, exclude_ids=route.ids,
                     )
         res = super().write(vals)
         if (
@@ -236,6 +266,10 @@ class ShahtajRoute(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        for vals in vals_list:
+            self._shahtaj_assert_route_name_unique(
+                vals.get('name'), vals.get('zone_id'),
+            )
         routes = super().create(vals_list)
         Log = self.env['shahtaj.activity.log']
         for route in routes:

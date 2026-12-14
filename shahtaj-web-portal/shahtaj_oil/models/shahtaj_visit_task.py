@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Daily visit tasks: one row per shop per booker per date.
+"""Daily visit tasks: one non-cancelled OB row per shop per booker per date.
 
 Tasks are built from weekly schedules (cron, login, API today, or schedule sync).
+Uniqueness (partial SQL index + Python constrain): shop + date + booker for
+order_booker tasks — route is not part of the key, so multi-route membership
+cannot create two visits to the same shop on the same day.
 A pending task is valid only while an active weekly schedule covers the same
 order booker + route + weekday. Orphan pending tasks are cancelled on generate.
 Completed / in_progress / skipped are never auto-cancelled (history).
@@ -165,8 +168,8 @@ class ShahtajVisitTask(models.Model):
             task.shahtaj_planning_locked = task._shahtaj_is_planning_locked()
 
     # Uniqueness for OB / DM tasks is enforced by partial SQL indexes
-    # (see migrations/19.0.1.1.72). Models.Constraint cannot express
-    # "only when task_kind = order_booker" cleanly with nullable DM.
+    # (see migrations/19.0.1.1.245). Models.Constraint cannot express
+    # "only when task_kind = order_booker AND state != cancelled" cleanly.
     _dm_delivery_task_unique = models.Constraint(
         'unique(dm_delivery_id)',
         'A visit task already exists for this delivery job.',
@@ -179,6 +182,37 @@ class ShahtajVisitTask(models.Model):
             date = task.scheduled_date or ''
             route = task.route_id.name or ''
             task.name = f'{date} — {route} — {shop}'
+
+    @api.constrains(
+        'shop_id', 'scheduled_date', 'order_booker_id', 'task_kind', 'state',
+    )
+    def _check_ob_shop_day_unique(self):
+        """Friendly guard matching shahtaj_visit_task_ob_shop_day_unique."""
+        for task in self:
+            if (
+                task.task_kind != 'order_booker'
+                or task.state == 'cancelled'
+                or not task.shop_id
+                or not task.scheduled_date
+                or not task.order_booker_id
+            ):
+                continue
+            duplicate = self.search([
+                ('id', '!=', task.id),
+                ('task_kind', '=', 'order_booker'),
+                ('state', '!=', 'cancelled'),
+                ('shop_id', '=', task.shop_id.id),
+                ('scheduled_date', '=', task.scheduled_date),
+                ('order_booker_id', '=', task.order_booker_id.id),
+            ], limit=1)
+            if duplicate:
+                raise ValidationError(_(
+                    'Shop "%(shop)s" already has a visit task for %(booker)s '
+                    'on %(date)s. One visit task per shop per day only.',
+                    shop=task.shop_id.display_name,
+                    booker=task.order_booker_id.display_name,
+                    date=task.scheduled_date,
+                ))
 
     @api.constrains('shop_id', 'route_id')
     def _check_shop_on_route(self):
@@ -475,8 +509,8 @@ class ShahtajVisitTask(models.Model):
     def _shahtaj_matches_active_weekly_schedule(self):
         """True when an active weekly schedule covers this task's booker/route/weekday.
 
-        Pending work is only valid while such a schedule exists. Multiple routes
-        on the same weekday are allowed (unique is booker+route+day).
+        Pending work is only valid while such a schedule exists.
+        Weekly schedules allow one route per booker per weekday.
         """
         self.ensure_one()
         if not self.scheduled_date or not self.order_booker_id or not self.route_id:
@@ -609,28 +643,47 @@ class ShahtajVisitTask(models.Model):
                         lambda s: s._shahtaj_is_operational_for_booker(),
                     )
                     for shop in approved_shops:
-                        existing = self.search([
+                        # One OB task per shop/day/booker (route not in key).
+                        candidates = self.search([
                             ('shop_id', '=', shop.id),
                             ('scheduled_date', '=', day),
                             ('order_booker_id', '=', schedule.order_booker_id.id),
-                            ('route_id', '=', schedule.route_id.id),
                             ('task_kind', '=', 'order_booker'),
-                        ], limit=1)
-                        if existing:
+                        ])
+                        active = candidates.filtered(
+                            lambda t: t.state != 'cancelled',
+                        )
+                        existing = active[:1] or candidates[:1]
+                        if existing and existing.state != 'cancelled':
+                            # Align pending task to today's scheduled route.
                             if (
-                                existing.state == 'cancelled'
-                                and shop._shahtaj_is_operational_for_booker()
+                                existing.state == 'pending'
+                                and (
+                                    existing.route_id != schedule.route_id
+                                    or existing.weekly_schedule_id != schedule
+                                )
                             ):
                                 existing.with_context(
                                     shahtaj_system_visit_write=True,
                                 ).write({
-                                    'state': 'pending',
                                     'route_id': schedule.route_id.id,
                                     'weekly_schedule_id': schedule.id,
                                 })
-                                reactivated |= existing
-                            else:
-                                skipped += 1
+                            skipped += 1
+                            continue
+                        if (
+                            existing
+                            and existing.state == 'cancelled'
+                            and shop._shahtaj_is_operational_for_booker()
+                        ):
+                            existing.with_context(
+                                shahtaj_system_visit_write=True,
+                            ).write({
+                                'state': 'pending',
+                                'route_id': schedule.route_id.id,
+                                'weekly_schedule_id': schedule.id,
+                            })
+                            reactivated |= existing
                             continue
                         created |= self.create({
                             'task_kind': 'order_booker',

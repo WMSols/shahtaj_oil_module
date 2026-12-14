@@ -53,12 +53,9 @@ async function fetchLookups(orm) {
 }
 
 async function fetchCatalogs(orm) {
-    const [shops, products, taxes] = await Promise.all([
-        orm.searchRead(
-            "res.partner",
-            [["is_shahtaj_shop", "=", true], ["shop_approval_state", "=", "approved"], ["active", "=", true]],
-            ["id", "name", "phone", "email"],
-        ),
+    // Shops are no longer prefetched (thousands of rows). Live Orders uses
+    // server-side searchable shop picker instead of a full <select>.
+    const [products, taxes] = await Promise.all([
         orm.searchRead(
             "product.product",
             [["sale_ok", "=", true], ["active", "=", true], ["product_tmpl_id.active", "=", true], ["default_code", "!=", "SHAHTAJ-LEGACY"]],
@@ -69,7 +66,7 @@ async function fetchCatalogs(orm) {
             : Promise.resolve([]),
     ]);
     return {
-        lookupShops: shops || [],
+        lookupShops: [],
         saleProducts: (products || []).map((p) => ({
             id: p.id,
             name: p.display_name || p.name,

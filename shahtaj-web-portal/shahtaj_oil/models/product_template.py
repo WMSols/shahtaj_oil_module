@@ -381,7 +381,29 @@ class ProductTemplate(models.Model):
                 vals['taxes_id'] = [(6, 0, tax.ids)]
         return vals
 
+    def _shahtaj_assert_product_name_unique(self, name, company_id=None, exclude_ids=None):
+        """Active product templates: unique name within company (create / rename)."""
+        company = company_id if company_id is not None else self.env.company.id
+        extra = ['|', ('company_id', '=', False), ('company_id', '=', company)]
+        self.env['shahtaj.name.unique.mixin']._shahtaj_assert_entity_name_available(
+            model_name='product.template',
+            name=name,
+            entity_label=_('Product'),
+            extra_domain=extra,
+            exclude_ids=exclude_ids,
+        )
+
     def write(self, vals):
+        if 'name' in vals:
+            for template in self:
+                new_name = vals['name']
+                if (new_name or '').strip().lower() != (template.name or '').strip().lower():
+                    company = vals.get('company_id', template.company_id.id or self.env.company.id)
+                    self._shahtaj_assert_product_name_unique(
+                        new_name,
+                        company_id=company,
+                        exclude_ids=template.ids,
+                    )
         if 'shahtaj_sale_uom' in vals and 'shahtaj_kg_per_unit' not in vals:
             vals.setdefault(
                 'shahtaj_kg_per_unit',
@@ -447,6 +469,10 @@ class ProductTemplate(models.Model):
         # Enforce ordered-qty invoicing on every product create (portal / native / import).
         for vals in vals_list:
             vals['invoice_policy'] = 'order'
+            company = vals.get('company_id') or self.env.company.id
+            self._shahtaj_assert_product_name_unique(
+                vals.get('name'), company_id=company,
+            )
         # KPO can create products but lacks Inventory groups. Stock hooks on
         # create (variant, routes) run with elevated rights after the ACL check.
         needs_sudo = self._shahtaj_distributor_needs_stock_sudo()
