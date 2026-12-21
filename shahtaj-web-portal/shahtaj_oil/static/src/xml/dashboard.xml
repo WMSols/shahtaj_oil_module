@@ -753,6 +753,12 @@
                                                         <div class="so-ov-metric-value" t-esc="this.state.kpis.todayInTransit"/>
                                                     </div>
                                                 </div>
+                                                <div t-att-class="this.dmMetricColClass" t-if="this.canSeeCard('deliveryJobs')">
+                                                    <div class="so-ov-metric" t-on-click="() => this.openDmJobs({ dmState: 'delivered' })" title="Delivery jobs completed on the selected day">
+                                                        <div class="so-ov-metric-label">Delivered</div>
+                                                        <div class="so-ov-metric-value" t-esc="this.state.kpis.todayDelivered"/>
+                                                    </div>
+                                                </div>
                                             </div>
                                         </div>
                                         <div t-if="this.state.isLoadingOps" class="so-ov-loading">

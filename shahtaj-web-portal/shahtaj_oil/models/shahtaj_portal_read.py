@@ -1,8 +1,29 @@
 # -*- coding: utf-8 -*-
 """Read-only portal queries. Existing models are unchanged."""
+import re
 from datetime import datetime, timedelta
 
 from odoo import api, models
+
+SHOP_CLOSED_RE = re.compile(r'shop\s*closed', re.I)
+CHECKIN_PURPOSE_LABELS = {
+    'check_in': 'Check-in',
+    'place_order': 'Place Order',
+    'deliver': 'Deliver to Shop',
+    'walk_in': 'Walk In',
+}
+CHECKIN_OUTCOME_LABELS = {
+    'cancelled': 'Cancelled',
+    'incomplete': 'Incomplete',
+    'undone': 'Undone',
+    'shop_closed': 'Shop Closed',
+    'could_not_deliver': 'Could Not Deliver',
+    'delivered': 'Delivered',
+    'in_progress': 'In Progress',
+    'no_delivery': 'No Delivery',
+    'no_order': 'No Order',
+    'order': 'Order Placed',
+}
 
 PAID_STATES = ('paid', 'in_process', 'posted', 'reconciled')
 MONTHS = (
@@ -308,6 +329,10 @@ class ShahtajPortalRead(models.AbstractModel):
                     ('scheduled_date', '=', ops_date),
                     ('state', '!=', 'not_ready'),
                 ]),
+                'todayDelivered': self._count('shahtaj.dm.delivery', [
+                    ('scheduled_date', '=', ops_date),
+                    ('state', '=', 'delivered'),
+                ]),
                 'todayInTransit': self._count('shahtaj.dm.delivery', [
                     ('scheduled_date', '=', ops_date),
                     ('field_state', '=', 'in_transit'),
@@ -557,9 +582,9 @@ class ShahtajPortalRead(models.AbstractModel):
         dm_ids.discard(False)
         by_id = {}
         by_dm = {}
-        Visit = self.env['shahtaj.visit']
+        Visit = self.env['shahtaj.visit'].sudo()
         if visit_ids:
-            for visit in Visit.browse(list(visit_ids)):
+            for visit in Visit.browse(list(visit_ids)).exists():
                 by_id[visit.id] = visit
         if dm_ids:
             for visit in Visit.search([('dm_delivery_id', 'in', list(dm_ids))]):
@@ -572,6 +597,154 @@ class ShahtajPortalRead(models.AbstractModel):
         if not visit:
             visit = by_dm.get(self._attempt_id(headline.get('dm_delivery_id')))
         return visit
+
+    def _session_visit_for_members(self, headline, members, by_id, by_dm):
+        visit = self._session_visit(headline, by_id, by_dm)
+        if visit:
+            return visit
+        for row in reversed(members or []):
+            visit = self._session_visit(row, by_id, by_dm)
+            if visit:
+                return visit
+        return visit
+
+    def _session_job(self, headline, members, jobs_by_id):
+        job = jobs_by_id.get(self._attempt_id(headline.get('dm_delivery_id')))
+        if job:
+            return job
+        for row in reversed(members or []):
+            job = jobs_by_id.get(self._attempt_id(row.get('dm_delivery_id')))
+            if job:
+                return job
+        return job
+
+    def _job_index(self, attempts):
+        dm_ids = {self._attempt_id(row.get('dm_delivery_id')) for row in attempts}
+        dm_ids.discard(False)
+        if not dm_ids:
+            return {}
+        jobs = self.env['shahtaj.dm.delivery'].sudo().browse(list(dm_ids)).exists()
+        return {job.id: job for job in jobs}
+
+    def _session_is_delivery(self, headline):
+        return (
+            headline.get('role') == 'delivery_man'
+            or headline.get('purpose') == 'deliver'
+        )
+
+    def _session_is_delivered(self, headline, visit, job):
+        if not self._session_is_delivery(headline):
+            return False
+        if job and job.state == 'delivered':
+            return True
+        if visit and visit.outcome == 'order':
+            return True
+        sale_order = self._attempt_id(headline.get('sale_order_id')) or (
+            visit.sale_order_id.id if visit and visit.sale_order_id else False
+        )
+        return bool(sale_order and job and job.delivered_at)
+
+    def _notes_are_shop_closed(self, notes):
+        return bool(SHOP_CLOSED_RE.search(notes or ''))
+
+    def _session_has_placed_order(self, headline, visit, members):
+        if headline.get('purpose') == 'place_order':
+            return True
+        if self._attempt_id(headline.get('sale_order_id')):
+            return True
+        if visit and (visit.outcome == 'order' or visit.sale_order_id):
+            return True
+        for row in members or []:
+            if row.get('result') == 'ok' and row.get('purpose') == 'place_order':
+                return True
+            if self._attempt_id(row.get('sale_order_id')):
+                return True
+        return False
+
+    def _session_display_purpose(self, headline, visit, members):
+        """Purpose tag shown on the Shop Check-ins row.
+
+        A successful booker visit that placed an order is Place Order, even if
+        the GPS row was never promoted from Check-in.
+        """
+        purpose = headline.get('purpose') or ''
+        if headline.get('result') != 'ok':
+            return purpose
+        if purpose not in ('check_in', 'place_order'):
+            return purpose
+        if self._session_has_placed_order(headline, visit, members):
+            return 'place_order'
+        return 'check_in'
+
+    def _pick_checkin_headline(self, members, visit):
+        blocked = all(row.get('result') != 'ok' for row in members)
+        if blocked:
+            return sorted(members, key=lambda row: (row.get('create_date') or '', row['id']))[0]
+
+        def newest(rows):
+            return sorted(rows, key=lambda row: (row.get('create_date') or '', row['id']), reverse=True)[0]
+
+        place_ok = [
+            row for row in members
+            if row.get('result') == 'ok' and self._session_display_purpose(row, visit, members) == 'place_order'
+        ]
+        check_ok = [
+            row for row in members
+            if row.get('result') == 'ok' and row.get('purpose') == 'check_in'
+        ]
+        return newest(place_ok or check_ok or members)
+
+    def _session_outcome_key(self, headline, visit, job, display_purpose=None):
+        """Visit/delivery badge key for a successful non-walk-in GPS session."""
+        purpose = display_purpose or headline.get('purpose')
+        if headline.get('result') != 'ok' or purpose == 'walk_in':
+            return ''
+        notes = (visit.notes or '') if visit else ''
+        if visit and visit.state == 'cancelled' and visit.outcome != 'undone':
+            return 'cancelled'
+        if visit and visit.outcome == 'incomplete':
+            return 'incomplete'
+        if visit and visit.outcome == 'undone':
+            return 'undone'
+        if self._session_is_delivery(headline):
+            field_state = job.field_state if job else ''
+            if field_state == 'not_attended' or self._notes_are_shop_closed(notes):
+                return 'shop_closed'
+            if field_state == 'failed':
+                return 'could_not_deliver'
+            if self._session_is_delivered(headline, visit, job):
+                return 'delivered'
+            if visit and (visit.state == 'in_progress' or visit.outcome == 'none'):
+                return 'in_progress'
+            return 'no_delivery'
+        if visit and visit.outcome == 'no_order':
+            return 'shop_closed' if self._notes_are_shop_closed(notes) else 'no_order'
+        if visit and visit.outcome == 'order':
+            return 'order'
+        if visit and (visit.state == 'in_progress' or visit.outcome == 'none'):
+            return 'in_progress'
+        if self._attempt_id(headline.get('sale_order_id')) or (visit and visit.sale_order_id):
+            return 'order'
+        return 'no_order' if visit else ''
+
+    def _session_outcome_matches(self, session, outcome):
+        if not outcome or outcome == 'all':
+            return True
+        key = session.get('outcome_key') or ''
+        is_delivery = session.get('is_delivery')
+        if not key:
+            return False
+        if outcome == 'not_delivered':
+            return is_delivery and key in ('no_delivery', 'shop_closed', 'could_not_deliver')
+        if outcome == 'shop_closed':
+            return key == 'shop_closed'
+        if outcome == 'no_order':
+            return (not is_delivery) and key == 'no_order'
+        if outcome == 'order':
+            return (not is_delivery) and key == 'order'
+        if outcome == 'delivered':
+            return key == 'delivered'
+        return key == outcome
 
     @api.model
     def shahtaj_checkin_session_page(self, filters, page, limit):
@@ -609,25 +782,26 @@ class ShahtajPortalRead(models.AbstractModel):
         for attempt in attempts:
             groups.setdefault(self._checkin_key(attempt), []).append(attempt)
         by_id, by_dm = self._visit_index(attempts)
+        jobs_by_id = self._job_index(attempts)
         sessions = []
         for members in groups.values():
-            blocked = all(row.get('result') != 'ok' for row in members)
-            if blocked:
-                headline = sorted(members, key=lambda row: (row.get('create_date') or '', row['id']))[0]
-            else:
-                def newest(rows):
-                    return sorted(rows, key=lambda row: (row.get('create_date') or '', row['id']), reverse=True)[0]
-                place_ok = [row for row in members if row.get('result') == 'ok' and row.get('purpose') == 'place_order']
-                check_ok = [row for row in members if row.get('result') == 'ok' and row.get('purpose') == 'check_in']
-                headline = newest(place_ok or check_ok or members)
+            seed = members[0]
+            visit = self._session_visit_for_members(seed, members, by_id, by_dm)
+            headline = self._pick_checkin_headline(members, visit)
+            visit = self._session_visit_for_members(headline, members, by_id, by_dm)
+            job = self._session_job(headline, members, jobs_by_id)
+            display_purpose = self._session_display_purpose(headline, visit, members)
             latest = max((row.get('create_date') or '') for row in members)
-            visit = self._session_visit(headline, by_id, by_dm)
             sessions.append({
                 'headline': headline,
                 'members': members,
                 'latest': latest,
                 'visit_state': visit.state if visit else '',
                 'visit_outcome': visit.outcome if visit else '',
+                'display_purpose': display_purpose,
+                'is_delivery': self._session_is_delivery(headline),
+                'is_delivered': self._session_is_delivered(headline, visit, job),
+                'outcome_key': self._session_outcome_key(headline, visit, job, display_purpose),
             })
         purpose = filters.get('purpose') or 'all'
         status = filters.get('status') or ''
@@ -635,13 +809,8 @@ class ShahtajPortalRead(models.AbstractModel):
         kept = []
         for session in sessions:
             headline = session['headline']
-            if purpose and purpose != 'all':
-                if headline.get('result') == 'ok':
-                    purposes = [headline.get('purpose')]
-                else:
-                    purposes = [row.get('purpose') for row in session['members']]
-                if purpose not in purposes:
-                    continue
+            if purpose and purpose != 'all' and session.get('display_purpose') != purpose:
+                continue
             if status:
                 if headline.get('result') == 'ok':
                     results = [headline.get('result')]
@@ -649,21 +818,11 @@ class ShahtajPortalRead(models.AbstractModel):
                     results = [headline.get('result')] + [row.get('result') for row in session['members']]
                 if not any(self._checkin_status_matches(result, status) for result in results):
                     continue
-            if outcome and outcome != 'all':
-                state = session['visit_state']
-                key = session['visit_outcome']
-                if outcome == 'in_progress' and state != 'in_progress':
+            if purpose == 'walk_in':
+                if outcome and outcome != 'all':
                     continue
-                if outcome == 'order' and key != 'order':
-                    continue
-                if outcome == 'no_order' and key != 'no_order':
-                    continue
-                if outcome == 'incomplete' and key != 'incomplete':
-                    continue
-                if outcome == 'undone' and key != 'undone':
-                    continue
-                if outcome == 'cancelled' and not (state == 'cancelled' and key != 'undone'):
-                    continue
+            elif not self._session_outcome_matches(session, outcome):
+                continue
             kept.append(session)
         kept.sort(key=lambda session: (session['latest'], session['headline']['id']), reverse=True)
         _page, limit, start = self._page(page, limit)
@@ -690,6 +849,14 @@ class ShahtajPortalRead(models.AbstractModel):
             'total': len(kept),
             'headlineIds': [session['headline']['id'] for session in page_sessions],
             'attempts': [by_attempt[attempt_id] for attempt_id in attempt_ids if attempt_id in by_attempt],
+            'rows': [{
+                'id': session['headline']['id'],
+                'memberIds': [member['id'] for member in session['members']],
+                'purpose': session['display_purpose'],
+                'purposeLabel': CHECKIN_PURPOSE_LABELS.get(session['display_purpose'], session['display_purpose'] or '—'),
+                'outcomeKey': session['outcome_key'] or '',
+                'orderLabel': CHECKIN_OUTCOME_LABELS.get(session['outcome_key'] or '', ''),
+            } for session in page_sessions],
         }
 
     @api.model

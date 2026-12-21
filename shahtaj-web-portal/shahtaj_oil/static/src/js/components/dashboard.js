@@ -94,6 +94,7 @@ export class ShahtajDashboard extends Component {
                 todayDmCheckins: 0,
                 todayOrders: 0,
                 todayDeliveries: 0,
+                todayDelivered: 0,
                 todayInTransit: 0,
                 pendingDeliveries: 0,
                 totalDeliveryMen: 0,
@@ -317,6 +318,7 @@ export class ShahtajDashboard extends Component {
                 delete payload.todayOrders;
                 delete payload.todayDeliveries;
                 delete payload.dmJobsToday;
+                delete payload.todayDelivered;
                 delete payload.todayInTransit;
             }
             if (shopRegDate !== this.state.shopRegDate) {
@@ -679,11 +681,12 @@ export class ShahtajDashboard extends Component {
     get dmMetricColClass() {
         const count = (this.canSeeCard("checkins") ? 1 : 0)
             + (this.canSeeCard("dispatch") ? 1 : 0)
-            + (this.canSeeCard("deliveryJobs") ? 2 : 0);
+            + (this.canSeeCard("deliveryJobs") ? 3 : 0);
         if (count <= 1) return "col-12";
         if (count === 2) return "col-6";
         if (count === 3) return "col-6 col-sm-4";
-        return "col-6";
+        if (count === 4) return "col-6";
+        return "col-6 col-md-4";
     }
 
     get invoiceMetricColClass() {

@@ -97,7 +97,8 @@
                            title="Optional: show GPS attempts for this date only"/>
                     <select class="form-select form-select-sm" style="max-width: 180px;"
                             t-att-value="this.state.filters.checkins.purpose"
-                            t-on-change="(ev) => this.onFilterField('checkins', 'purpose', ev)">
+                            t-on-change="(ev) => this.onFilterField('checkins', 'purpose', ev)"
+                            title="Matches the purpose tag shown on each row">
                         <option value="all">All Purposes</option>
                         <option value="check_in">Check-in</option>
                         <option value="place_order">Place Order</option>
@@ -111,17 +112,35 @@
                         <option value="order_booker">Order Bookers</option>
                         <option value="delivery_man">Delivery Men</option>
                     </select>
-                    <select class="form-select form-select-sm" style="max-width: 200px;"
+                    <select class="form-select form-select-sm" style="max-width: 240px;"
                             t-att-value="this.state.filters.checkins.outcome"
                             t-on-change="(ev) => this.onFilterField('checkins', 'outcome', ev)"
-                            title="Filter by the linked shop visit outcome">
-                        <option value="all">All Visit Outcomes</option>
-                        <option value="in_progress">In Progress</option>
-                        <option value="order">Order Placed</option>
-                        <option value="no_order">No Order</option>
-                        <option value="incomplete">Incomplete</option>
-                        <option value="undone">Undone</option>
-                        <option value="cancelled">Cancelled</option>
+                            t-att-disabled="this.state.filters.checkins.purpose === 'walk_in'"
+                            title="Matches the visit or delivery badge on each row. Not Delivered includes Shop Closed, Could Not Deliver, and No Delivery. Walk In has no visit outcome.">
+                        <option value="all">All Outcomes</option>
+                        <t t-if="this.checkinOutcomeScope() !== 'none'">
+                            <option value="in_progress">In Progress</option>
+                        </t>
+                        <t t-if="this.checkinShowsBookerOutcomes()">
+                            <option value="order">Order Placed</option>
+                            <option value="no_order">No Order</option>
+                        </t>
+                        <t t-if="this.checkinShowsDeliveryOutcomes()">
+                            <option value="delivered">Delivered</option>
+                            <option value="not_delivered">Not Delivered</option>
+                        </t>
+                        <t t-if="this.checkinOutcomeScope() !== 'none'">
+                            <option value="shop_closed">Shop Closed</option>
+                        </t>
+                        <t t-if="this.checkinShowsDeliveryOutcomes()">
+                            <option value="could_not_deliver">Could Not Deliver</option>
+                            <option value="no_delivery">No Delivery</option>
+                        </t>
+                        <t t-if="this.checkinOutcomeScope() !== 'none'">
+                            <option value="incomplete">Incomplete</option>
+                            <option value="undone">Undone</option>
+                            <option value="cancelled">Cancelled</option>
+                        </t>
                     </select>
                     <select class="form-select form-select-sm" style="max-width: 240px;" 
                             t-att-value="this.state.filters.checkins.status" 

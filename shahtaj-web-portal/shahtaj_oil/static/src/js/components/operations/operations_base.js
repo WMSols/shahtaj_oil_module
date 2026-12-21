@@ -508,6 +508,13 @@ export class OperationsBase extends Component {
 
     onFilterField(listKey, field, ev) {
         setFilterField(this.state, listKey, field, ev.target.value);
+        if (listKey === 'checkins' && (field === 'purpose' || field === 'role')) {
+            const filters = this.state.filters.checkins || {};
+            const allowed = this._checkinOutcomeKeysForFilters(filters.purpose, filters.role);
+            if (filters.outcome && filters.outcome !== 'all' && !allowed.includes(filters.outcome)) {
+                filters.outcome = 'all';
+            }
+        }
         this.onFilterChange(listKey);
     }
 
@@ -593,6 +600,31 @@ export class OperationsBase extends Component {
         return ({ check_in: 'Check-in', place_order: 'Place Order', deliver: 'Deliver to Shop', walk_in: 'Walk In' })[purpose] || purpose || '—';
     }
 
+    _checkinDisplayPurpose(purpose, isOk, visit, saleOrderId, hasOrder) {
+        if (!isOk) return purpose;
+        if (purpose !== 'check_in' && purpose !== 'place_order') return purpose;
+        if (purpose === 'place_order') return 'place_order';
+        if ((visit && (visit.outcome === 'order' || this._m2oId(visit.sale_order_id))) || this._m2oId(saleOrderId) || hasOrder) {
+            return 'place_order';
+        }
+        return 'check_in';
+    }
+
+    _checkinOutcomeKeyFromLabel(label) {
+        return ({
+            Cancelled: 'cancelled',
+            Incomplete: 'incomplete',
+            Undone: 'undone',
+            'Shop Closed': 'shop_closed',
+            'Could Not Deliver': 'could_not_deliver',
+            Delivered: 'delivered',
+            'In Progress': 'in_progress',
+            'No Delivery': 'no_delivery',
+            'No Order': 'no_order',
+            'Order Placed': 'order',
+        })[label] || '';
+    }
+
     _gpsResultLabel(result) {
         return ({
             ok: 'GPS OK',
@@ -655,13 +687,21 @@ export class OperationsBase extends Component {
         };
     }
 
-    _gpsCheckinOutcome(attempt, hasLinkedOrder = false) {
+    _gpsIsDeliveredAttempt(attempt, visit, job) {
+        if (!this._gpsIsDeliveryCheckin(attempt)) return false;
+        if (job && job.state === 'delivered') return true;
+        if (visit && visit.outcome === 'order') return true;
+        return Boolean(this._m2oId(attempt.sale_order_id)) && Boolean(job && job.delivered_at);
+    }
+
+    _gpsCheckinOutcome(attempt, hasLinkedOrder = false, visit = null, job = null) {
         if (this._gpsIsDeliveryCheckin(attempt)) {
-            const hasDelivery = Boolean(this._m2oId(attempt.dm_delivery_id)) || Boolean(hasLinkedOrder);
+            const delivered = this._gpsIsDeliveredAttempt(attempt, visit, job)
+                || Boolean(hasLinkedOrder && visit && visit.outcome === 'order');
             return {
                 isDeliveryCheckin: true,
-                hasOrder: hasDelivery,
-                orderLabel: hasDelivery ? 'Delivered' : 'No Delivery',
+                hasOrder: delivered,
+                orderLabel: delivered ? 'Delivered' : 'No Delivery',
             };
         }
         return {
@@ -685,17 +725,105 @@ export class OperationsBase extends Component {
         return true;
     }
 
+    _sessionIsDeliveryCheckin(session) {
+        return Boolean(
+            session
+            && (session.isDeliveryCheckin || session.role === 'delivery_man' || session.purpose === 'deliver')
+        );
+    }
+
+    _sessionIsDelivered(session) {
+        if (!this._sessionIsDeliveryCheckin(session)) return false;
+        if (session.jobState === 'delivered') return true;
+        if (session.visitOutcomeKey === 'order') return true;
+        return String(session.orderLabel || '').trim().toLowerCase() === 'delivered';
+    }
+
+    _notesAreShopClosed(notes) {
+        return /shop\s*closed/i.test(notes || '');
+    }
+
+    _checkinOutcomeKeyFromParts({ visitState, visitOutcome, notes, jobState, jobFieldState, isDelivery, hasOrder, saleOrderId }) {
+        if (visitState === 'cancelled' && visitOutcome !== 'undone') return 'cancelled';
+        if (visitOutcome === 'incomplete') return 'incomplete';
+        if (visitOutcome === 'undone') return 'undone';
+        if (isDelivery) {
+            if (jobFieldState === 'not_attended' || this._notesAreShopClosed(notes)) return 'shop_closed';
+            if (jobFieldState === 'failed') return 'could_not_deliver';
+            if (jobState === 'delivered' || visitOutcome === 'order' || hasOrder) return 'delivered';
+            if (visitState === 'in_progress' || visitOutcome === 'none') return 'in_progress';
+            return 'no_delivery';
+        }
+        if (visitOutcome === 'no_order') {
+            return this._notesAreShopClosed(notes) ? 'shop_closed' : 'no_order';
+        }
+        if (visitOutcome === 'order') return 'order';
+        if (visitState === 'in_progress' || visitOutcome === 'none') return 'in_progress';
+        if (saleOrderId) return 'order';
+        return visitState || visitOutcome ? 'no_order' : '';
+    }
+
+    _checkinOutcomeKey(session) {
+        if (!session || !session.isOk || session.purpose === 'walk_in') return '';
+        const fromLabel = this._checkinOutcomeKeyFromLabel(session.orderLabel);
+        if (fromLabel) return fromLabel;
+        return this._checkinOutcomeKeyFromParts({
+            visitState: session.visitState || '',
+            visitOutcome: session.visitOutcomeKey || '',
+            notes: session.visitNotes || '',
+            jobState: session.jobState || '',
+            jobFieldState: session.jobFieldState || '',
+            isDelivery: this._sessionIsDeliveryCheckin(session),
+            hasOrder: Boolean(session.hasOrder),
+            saleOrderId: this._m2oId(session.sale_order_id),
+        });
+    }
+
+    checkinOutcomeScope() {
+        const filters = this.state.filters.checkins || {};
+        const purpose = filters.purpose || 'all';
+        const role = filters.role || 'all';
+        if (purpose === 'walk_in') return 'none';
+        if (purpose === 'check_in' || purpose === 'place_order') return 'booker';
+        if (purpose === 'deliver') return 'delivery';
+        if (role === 'order_booker') return 'booker';
+        if (role === 'delivery_man') return 'delivery';
+        return 'all';
+    }
+
+    _checkinOutcomeKeysForFilters(purpose, role) {
+        const bookerKeys = ['in_progress', 'order', 'no_order', 'shop_closed', 'incomplete', 'undone', 'cancelled'];
+        const deliveryKeys = ['in_progress', 'delivered', 'not_delivered', 'shop_closed', 'could_not_deliver', 'no_delivery', 'incomplete', 'undone', 'cancelled'];
+        if (purpose === 'walk_in') return [];
+        if (purpose === 'check_in' || purpose === 'place_order') return bookerKeys;
+        if (purpose === 'deliver') return deliveryKeys;
+        if (role === 'order_booker') return bookerKeys;
+        if (role === 'delivery_man') return deliveryKeys;
+        return [...new Set([...bookerKeys, ...deliveryKeys])];
+    }
+
+    checkinShowsBookerOutcomes() {
+        const scope = this.checkinOutcomeScope();
+        return scope === 'all' || scope === 'booker';
+    }
+
+    checkinShowsDeliveryOutcomes() {
+        const scope = this.checkinOutcomeScope();
+        return scope === 'all' || scope === 'delivery';
+    }
+
     _checkinOutcomeMatches(session, outcome) {
         if (!outcome || outcome === 'all') return true;
-        if (outcome === 'in_progress') return session.visitState === 'in_progress';
-        if (outcome === 'order') return session.visitOutcomeKey === 'order';
-        if (outcome === 'no_order') return session.visitOutcomeKey === 'no_order';
-        if (outcome === 'incomplete') return session.visitOutcomeKey === 'incomplete';
-        if (outcome === 'undone') return session.visitOutcomeKey === 'undone';
-        if (outcome === 'cancelled') {
-            return session.visitState === 'cancelled' && session.visitOutcomeKey !== 'undone';
+        const key = this._checkinOutcomeKey(session);
+        const isDelivery = this._sessionIsDeliveryCheckin(session);
+        if (outcome === 'not_delivered') {
+            return isDelivery && ['no_delivery', 'shop_closed', 'could_not_deliver'].includes(key);
         }
-        return true;
+        if (outcome === 'no_order') return !isDelivery && key === 'no_order';
+        if (outcome === 'order') return !isDelivery && key === 'order';
+        if (outcome === 'delivered') return key === 'delivered';
+        if (outcome === 'shop_closed') return key === 'shop_closed';
+        return Boolean(key) && key === outcome;
     }
 
     _checkinSessionKey(row) {
@@ -850,6 +978,9 @@ export class OperationsBase extends Component {
             hasOrder: headline.hasOrder || visited.hasOrder,
             orderLabel: visited.orderLabel || headline.orderLabel,
             outcomeBadgeClass: visited.outcomeBadgeClass || headline.outcomeBadgeClass,
+            isDeliveryCheckin: headline.isDeliveryCheckin || visited.isDeliveryCheckin,
+            jobState: headline.jobState || visited.jobState || '',
+            jobFieldState: headline.jobFieldState || visited.jobFieldState || '',
             visit_id: this._m2oId(headline.visit_id) ? headline.visit_id : visited.visit_id,
             startedAt: headline.startedAt || visited.startedAt,
             endedAt: headline.endedAt || visited.endedAt,
@@ -880,15 +1011,25 @@ export class OperationsBase extends Component {
                 : this._successCheckpoints(members);
             const sessionLatestAt = this._sessionLatestAt(members, checkpoints);
             const taskGroupId = key.startsWith('task:') ? key.split(':')[1] : false;
-            sessions.push({
+            const session = {
                 ...this._withVisitContext(headline, members),
                 checkpoints,
                 checkpointCount: checkpoints.length,
                 sessionLatestAt,
                 taskGroupId,
-                filterPurposes: [...new Set(checkpoints.map((cp) => cp.purpose))],
+                memberIds: members.map((row) => row.id),
+                filterPurposes: [...new Set(members.map((row) => row.purpose))],
                 filterResults: [...new Set([headline.result, ...checkpoints.map((cp) => cp.result)])],
-            });
+            };
+            session.purpose = this._checkinDisplayPurpose(
+                session.purpose,
+                session.isOk,
+                { outcome: session.visitOutcomeKey, sale_order_id: session.sale_order_id },
+                session.sale_order_id,
+                session.hasOrder,
+            );
+            session.purposeLabel = this._gpsPurposeLabel(session.purpose);
+            sessions.push(session);
         }
         this._shareVisitCheckpoints(sessions);
         sessions.sort((a, b) => this._compareCheckinTimeDesc(
@@ -917,11 +1058,8 @@ export class OperationsBase extends Component {
 
     _filterCheckinSessions(sessions, filters) {
         return sessions.filter((session) => {
-            if (filters.purpose && filters.purpose !== 'all') {
-                const purposes = session.result === 'ok'
-                    ? [session.purpose]
-                    : (session.filterPurposes || [session.purpose]);
-                if (!purposes.includes(filters.purpose)) return false;
+            if (filters.purpose && filters.purpose !== 'all' && session.purpose !== filters.purpose) {
+                return false;
             }
             if (filters.status) {
                 const results = session.result === 'ok'
@@ -931,8 +1069,35 @@ export class OperationsBase extends Component {
                     return false;
                 }
             }
+            if (filters.purpose === 'walk_in' && filters.outcome && filters.outcome !== 'all') {
+                return false;
+            }
             return this._checkinOutcomeMatches(session, filters.outcome);
         });
+    }
+
+    _applyCheckinPageRows(sessions, rows) {
+        const byMember = new Map();
+        for (const session of sessions) {
+            byMember.set(session.id, session);
+            for (const memberId of session.memberIds || []) {
+                byMember.set(memberId, session);
+            }
+        }
+        return (rows || []).map((row) => {
+            const session = byMember.get(row.id);
+            if (!session) return null;
+            if (row.purpose) {
+                session.purpose = row.purpose;
+                session.purposeLabel = row.purposeLabel || this._gpsPurposeLabel(row.purpose);
+            }
+            if (session.isOk && session.purpose !== 'walk_in' && row.outcomeKey) {
+                const badge = this._checkinOutcomeBadge(row.outcomeKey, row.orderLabel);
+                session.orderLabel = badge.label;
+                session.outcomeBadgeClass = badge.className;
+            }
+            return session;
+        }).filter(Boolean);
     }
 
     _pageCheckinSessions(sessions) {
@@ -952,7 +1117,6 @@ export class OperationsBase extends Component {
         const { visitsById, visitsByDmId, tasksById, jobsById } = enrichment;
         const isOk = attempt.result === 'ok';
         const status = this._gpsResultLabel(attempt.result);
-        const purposeLabel = this._gpsPurposeLabel(attempt.purpose);
         const distLabel = attempt.distance_m
             ? `${Math.round(attempt.distance_m)} m`
             : (isOk ? '—' : 'n/a');
@@ -962,10 +1126,24 @@ export class OperationsBase extends Component {
         const job = jobsById[this._m2oId(attempt.dm_delivery_id)] || null;
         const task = tasksById[this._m2oId(attempt.visit_task_id)] || null;
         const saleOrder = attempt.sale_order_id || (visit && visit.sale_order_id) || false;
-        const outcome = this._gpsCheckinOutcome(attempt, Boolean(this._m2oId(saleOrder)));
-        const visitBadge = this._checkinVisitBadge(visit, outcome);
-        const notes = ((visit && visit.notes) || (task && task.notes) || '').trim();
+        const outcome = this._gpsCheckinOutcome(
+            attempt,
+            Boolean(this._m2oId(saleOrder)),
+            visit,
+            job,
+        );
+        const visitBadge = this._checkinVisitBadge(visit, outcome, job);
+        const visitNotes = ((visit && visit.notes) || '').trim();
+        const notes = (visitNotes || (task && task.notes) || '').trim();
         const timing = this._checkinTiming(visit, job);
+        const purpose = this._checkinDisplayPurpose(
+            attempt.purpose,
+            isOk,
+            visit,
+            saleOrder,
+            outcome.hasOrder,
+        );
+        const purposeLabel = this._gpsPurposeLabel(purpose);
         return {
             id: attempt.id,
             shop: attempt.shop_id ? attempt.shop_id[1] : 'Unknown shop',
@@ -975,7 +1153,8 @@ export class OperationsBase extends Component {
             userLabel: attempt.user_id ? attempt.user_id[1] : 'Unknown',
             role: attempt.role,
             roleLabel: this._gpsRoleLabel(attempt.role),
-            purpose: attempt.purpose,
+            purpose,
+            storedPurpose: attempt.purpose,
             purposeLabel,
             result: attempt.result,
             isOk,
@@ -1004,8 +1183,11 @@ export class OperationsBase extends Component {
             hasOrder: outcome.hasOrder,
             orderLabel: visitBadge.label,
             outcomeBadgeClass: visitBadge.className,
+            jobState: job ? (job.state || '') : '',
+            jobFieldState: job ? (job.field_state || '') : '',
             visitState: visit ? visit.state : '',
             visitOutcomeKey: visit ? visit.outcome : '',
+            visitNotes,
             startedAt: visit ? (visit.started_at || '') : '',
             endedAt: visit ? (visit.ended_at || '') : '',
             checkInDistanceM: visit ? (visit.check_in_distance_m || 0) : 0,
@@ -1023,36 +1205,38 @@ export class OperationsBase extends Component {
         };
     }
 
-    _checkinVisitBadge(visit, outcome) {
-        if (visit && visit.state === 'cancelled' && visit.outcome !== 'undone') {
-            return { label: 'Cancelled', className: 'bg-secondary text-white' };
+    _checkinOutcomeBadge(key, fallbackLabel) {
+        const badges = {
+            cancelled: { label: 'Cancelled', className: 'bg-secondary text-white' },
+            incomplete: { label: 'Incomplete', className: 'bg-danger text-white' },
+            undone: { label: 'Undone', className: 'bg-danger text-white' },
+            shop_closed: { label: 'Shop Closed', className: 'bg-warning text-dark' },
+            could_not_deliver: { label: 'Could Not Deliver', className: 'bg-danger text-white' },
+            delivered: { label: 'Delivered', className: 'bg-success text-white' },
+            in_progress: { label: 'In Progress', className: 'bg-primary text-white' },
+            no_delivery: { label: 'No Delivery', className: 'bg-light text-dark border' },
+            no_order: { label: 'No Order', className: 'bg-warning text-dark' },
+            order: { label: 'Order Placed', className: 'bg-success text-white' },
+        };
+        if (badges[key]) return badges[key];
+        if (fallbackLabel === 'Delivered' || fallbackLabel === 'Order Placed') {
+            return { label: fallbackLabel, className: 'bg-success text-white' };
         }
-        if (visit && visit.outcome === 'incomplete') {
-            return { label: 'Incomplete', className: 'bg-danger text-white' };
-        }
-        if (visit && visit.outcome === 'undone') {
-            return { label: 'Undone', className: 'bg-danger text-white' };
-        }
-        if (visit && visit.outcome === 'no_order') {
-            const shopClosed = /shop\s*closed/i.test(visit.notes || '');
-            return {
-                label: shopClosed ? 'Shop Closed' : 'No Order',
-                className: 'bg-warning text-dark',
-            };
-        }
-        if (visit && visit.outcome === 'order') {
-            return {
-                label: outcome.isDeliveryCheckin ? outcome.orderLabel : 'Order Placed',
-                className: 'bg-success text-white',
-            };
-        }
-        if (visit && (visit.state === 'in_progress' || visit.outcome === 'none')) {
-            return { label: 'In Progress', className: 'bg-primary text-white' };
-        }
-        if (outcome.hasOrder) {
-            return { label: outcome.orderLabel, className: 'bg-success text-white' };
-        }
-        return { label: outcome.orderLabel, className: 'bg-light text-dark border' };
+        return { label: fallbackLabel || '—', className: 'bg-light text-dark border' };
+    }
+
+    _checkinVisitBadge(visit, outcome, job = null) {
+        const key = this._checkinOutcomeKeyFromParts({
+            visitState: visit ? visit.state : '',
+            visitOutcome: visit ? visit.outcome : '',
+            notes: (visit && visit.notes) || '',
+            jobState: job ? (job.state || '') : '',
+            jobFieldState: job ? (job.field_state || '') : '',
+            isDelivery: Boolean(outcome && outcome.isDeliveryCheckin),
+            hasOrder: Boolean(outcome && outcome.hasOrder),
+            saleOrderId: this._m2oId(visit && visit.sale_order_id),
+        });
+        return this._checkinOutcomeBadge(key, outcome && outcome.orderLabel);
     }
 
     /**
@@ -1073,7 +1257,7 @@ export class OperationsBase extends Component {
     _checkinVisitOutcomeClass(label) {
         if (label === 'Order Placed' || label === 'Delivered') return 'text-success';
         if (label === 'In Progress') return 'text-primary';
-        if (label === 'Incomplete' || label === 'Incomplete / Auto-Skipped' || label === 'Undone' || label === 'Cancelled') return 'text-danger';
+        if (label === 'Incomplete' || label === 'Incomplete / Auto-Skipped' || label === 'Undone' || label === 'Cancelled' || label === 'Could Not Deliver') return 'text-danger';
         return 'text-warning';
     }
 
@@ -1482,7 +1666,7 @@ export class OperationsBase extends Component {
                     this.orm.read(
                         'shahtaj.dm.delivery',
                         dmIds,
-                        ['picked_at', 'delivered_at'],
+                        ['picked_at', 'delivered_at', 'state', 'field_state'],
                     ).then((rows) => {
                         rows.forEach((j) => { jobsById[j.id] = j; });
                     }),
@@ -2171,6 +2355,7 @@ export class OperationsBase extends Component {
                 records = pageResult.attempts || [];
                 total = pageResult.total || 0;
                 this._checkinHeadlineIds = pageResult.headlineIds || [];
+                this._checkinPageRows = pageResult.rows || [];
             } else {
                 [total, records] = await Promise.all([
                     this.orm.searchCount(
@@ -2266,10 +2451,10 @@ export class OperationsBase extends Component {
                 }
                 const mapped = records.map((attempt) => this._mapGpsAttempt(attempt, enrichment));
                 const sessions = this._groupCheckinSessions(mapped);
-                const byId = new Map(sessions.map((session) => [session.id, session]));
-                this.state.tableCheckins = (this._checkinHeadlineIds || [])
-                    .map((id) => byId.get(id))
-                    .filter(Boolean);
+                this.state.tableCheckins = this._applyCheckinPageRows(
+                    sessions,
+                    this._checkinPageRows || (this._checkinHeadlineIds || []).map((id) => ({ id })),
+                );
                 this.state.pagination.checkins.total = total;
             }
             else if (tab === 'schedules') {
@@ -5606,7 +5791,7 @@ export class OperationsBase extends Component {
                 const jobs = await this.orm.read(
                     'shahtaj.dm.delivery',
                     [dmId],
-                    ['picked_at', 'delivered_at'],
+                    ['picked_at', 'delivered_at', 'state', 'field_state'],
                 );
                 job = jobs[0] || null;
             }
@@ -5624,7 +5809,11 @@ export class OperationsBase extends Component {
                 else if (v.outcome === 'undone') visitOutcome = 'Undone';
                 else if (v.state === 'cancelled') visitOutcome = 'Cancelled';
                 else if (v.outcome === 'order') visitOutcome = isDelivery ? 'Delivered' : 'Order Placed';
-                else if (v.outcome === 'no_order') visitOutcome = isDelivery ? 'No Delivery' : 'No Order';
+                else if (v.outcome === 'no_order') {
+                    if (isDelivery && job && job.field_state === 'not_attended') visitOutcome = 'Shop Closed';
+                    else if (isDelivery && job && job.field_state === 'failed') visitOutcome = 'Could Not Deliver';
+                    else visitOutcome = isDelivery ? 'No Delivery' : 'No Order';
+                }
 
                 const visitNotes = (v.notes || '').trim();
                 if (visitNotes) this.state.selectedCheckin.notes = visitNotes;
@@ -5632,10 +5821,16 @@ export class OperationsBase extends Component {
                 const outcome = this._gpsCheckinOutcome(
                     this.state.selectedCheckin,
                     Boolean(this._m2oId(this.state.selectedCheckin.sale_order_id)),
+                    v,
+                    job,
                 );
+                const visitBadge = this._checkinVisitBadge(v, outcome, job);
                 this.state.selectedCheckin.isDeliveryCheckin = outcome.isDeliveryCheckin;
                 this.state.selectedCheckin.hasOrder = outcome.hasOrder;
-                this.state.selectedCheckin.orderLabel = outcome.orderLabel;
+                this.state.selectedCheckin.orderLabel = visitBadge.label;
+                this.state.selectedCheckin.outcomeBadgeClass = visitBadge.className;
+                this.state.selectedCheckin.jobState = job ? (job.state || '') : '';
+                this.state.selectedCheckin.jobFieldState = job ? (job.field_state || '') : '';
                 this.state.selectedCheckin.visitOutcome = visitOutcome;
             }
             if (!(this.state.selectedCheckin.notes || '').trim() && taskId) {
@@ -5923,7 +6118,7 @@ export class OperationsBase extends Component {
             const filters = this.state.filters.checkins || {};
             const purposeLabels = { check_in: "Check-in", place_order: "Place Order", deliver: "Deliver to Shop", walk_in: "Walk In" };
             const roleLabels = { order_booker: "Order Bookers", delivery_man: "Delivery Men" };
-            const outcomeLabels = { in_progress: "In Progress", order: "Order Placed", no_order: "No Order", incomplete: "Incomplete", undone: "Undone", cancelled: "Cancelled" };
+            const outcomeLabels = { in_progress: "In Progress", order: "Order Placed", no_order: "No Order", delivered: "Delivered", not_delivered: "Not Delivered", shop_closed: "Shop Closed", could_not_deliver: "Could Not Deliver", no_delivery: "No Delivery", incomplete: "Incomplete", undone: "Undone", cancelled: "Cancelled" };
             const gpsLabels = { ok: "GPS OK", blocked: "All Blocked", blocked_too_far: "Blocked — Too Far", blocked_too_close: "Blocked — Too Close", blocked_missing: "Blocked — Missing / Invalid GPS" };
             const rows = await this._loadMappedPrintRows("checkins");
             await this._openListPrint(
