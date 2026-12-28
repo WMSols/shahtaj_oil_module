@@ -190,6 +190,7 @@ class ShahtajPortalRead(models.AbstractModel):
             keys = list(by_day)
             result['cashTrend'] = {
                 'labels': [self._day_label(key) for key in keys],
+                'days': keys,
                 'cashIn': [by_day[key]['cashIn'] for key in keys],
                 'cashOut': [by_day[key]['cashOut'] for key in keys],
             }

@@ -116,7 +116,7 @@ export class ShahtajDashboard extends Component {
                 cashOut: 0,
                 netCash: 0,
                 stillOwed: 0,
-                cashTrend: { labels: [], cashIn: [], cashOut: [] },
+                cashTrend: { labels: [], days: [], cashIn: [], cashOut: [] },
             },
             // Tracks which accordion menus are currently expanded
             expandedMenus: {
@@ -184,10 +184,18 @@ export class ShahtajDashboard extends Component {
             this.state.staffRole = defaultStaffRole();
             this.state.deliveriesSubTab = defaultDeliveriesSub();
         });
+        this._onCashChartResize = () => {
+            if (!this.cashChart) {
+                return;
+            }
+            this.cashChart.options.scales.x.ticks.maxTicksLimit = this._cashChartTickLimit();
+            this.cashChart.resize();
+        };
         onMounted(() => {
             if (this.canSeeCard("financials")) {
                 this.ensureChartJs();
             }
+            window.addEventListener("resize", this._onCashChartResize);
             this.fetchMasterKPIs();
         });
         useEffect(
@@ -248,6 +256,7 @@ export class ShahtajDashboard extends Component {
         window.addEventListener("shahtaj-portal-busy", this._onPortalBusy);
         onWillUnmount(() => {
             window.removeEventListener("shahtaj-company-logo", this._onCompanyLogo);
+            window.removeEventListener("resize", this._onCashChartResize);
             window.removeEventListener("shahtaj-portal-busy", this._onPortalBusy);
             window.removeEventListener("pointermove", this._onCursorPointerMove, true);
             if (this._cursorHold) {
@@ -279,6 +288,7 @@ export class ShahtajDashboard extends Component {
         const trend = this.state.kpis.cashTrend || {};
         return [
             (trend.labels || []).join("\u001f"),
+            (trend.days || []).join("\u001f"),
             (trend.cashIn || []).join("\u001f"),
             (trend.cashOut || []).join("\u001f"),
         ].join("\u001e");
@@ -291,6 +301,28 @@ export class ShahtajDashboard extends Component {
             maximumFractionDigits: 0,
         });
         return amount < 0 ? `Rs. -${abs}` : `Rs. ${abs}`;
+    }
+
+    formatCompactMoney(value) {
+        const amount = Number(value) || 0;
+        const abs = Math.abs(amount);
+        const sign = amount < 0 ? "-" : "";
+        const scaledLabel = (scaled, suffix) => {
+            const rounded = scaled >= 10 ? Math.round(scaled) : Math.round(scaled * 10) / 10;
+            return `${sign}${String(rounded).replace(/\.0$/, "")}${suffix}`;
+        };
+        if (abs >= 1000000) {
+            return scaledLabel(abs / 1000000, "M");
+        }
+        if (abs >= 1000) {
+            return scaledLabel(abs / 1000, "k");
+        }
+        return `${sign}${Math.round(abs)}`;
+    }
+
+    formatCompactRs(value) {
+        const compact = this.formatCompactMoney(value);
+        return compact.startsWith("-") ? `Rs. -${compact.slice(1)}` : `Rs. ${compact}`;
     }
     
     async fetchMasterKPIs(options = {}) {
@@ -411,11 +443,97 @@ export class ShahtajDashboard extends Component {
         }
     }
 
+    _cashChartTickLimit() {
+        const width = this.cashChartRef.el?.clientWidth || 640;
+        if (width < 420) {
+            return 4;
+        }
+        if ((this.state.cashRangeDays || 30) === 7) {
+            return width < 560 ? 5 : 7;
+        }
+        return width < 720 ? 6 : 8;
+    }
+
+    _cashAreaFill(canvas, rgb) {
+        const context = canvas.getContext("2d");
+        const height = canvas.clientHeight || 240;
+        const gradient = context.createLinearGradient(0, 0, 0, height);
+        gradient.addColorStop(0, `rgba(${rgb}, 0.26)`);
+        gradient.addColorStop(1, `rgba(${rgb}, 0.02)`);
+        return gradient;
+    }
+
+    _cashChartDatasets(canvas, trend) {
+        return [
+            {
+                label: "Cash in",
+                data: (trend.cashIn || []).slice(),
+                borderColor: "#ca8a04",
+                backgroundColor: this._cashAreaFill(canvas, "202, 138, 4"),
+                borderWidth: 2,
+                pointRadius: 0,
+                pointHoverRadius: 4,
+                pointHitRadius: 12,
+                tension: 0.35,
+                fill: true,
+            },
+            {
+                label: "Cash out",
+                data: (trend.cashOut || []).slice(),
+                borderColor: "#1d4ed8",
+                backgroundColor: this._cashAreaFill(canvas, "29, 78, 216"),
+                borderWidth: 2,
+                pointRadius: 0,
+                pointHoverRadius: 4,
+                pointHitRadius: 12,
+                tension: 0.35,
+                fill: true,
+            },
+        ];
+    }
+
+    _cashChartMax(trend) {
+        const values = [...(trend.cashIn || []), ...(trend.cashOut || [])].map((value) => Number(value) || 0);
+        return values.length ? Math.max(0, ...values) : 0;
+    }
+
+    _syncCashChartScale(chart, trend) {
+        const maxValue = this._cashChartMax(trend);
+        const yScale = chart.options.scales.y;
+        yScale.beginAtZero = true;
+        yScale.ticks.callback = (value) => this.formatCompactMoney(value);
+        yScale.ticks.maxTicksLimit = 5;
+        if (maxValue <= 0) {
+            yScale.suggestedMax = 1;
+            yScale.ticks.stepSize = 1;
+        } else {
+            delete yScale.suggestedMax;
+            delete yScale.ticks.stepSize;
+        }
+    }
+
     _applyCashTrend(chart, trend) {
+        const canvas = chart.canvas;
         chart.data.labels = (trend.labels || []).slice();
-        chart.data.datasets[0].data = (trend.cashIn || []).slice();
-        chart.data.datasets[1].data = (trend.cashOut || []).slice();
+        chart.data.datasets = this._cashChartDatasets(canvas, trend);
+        chart.options.scales.x.ticks.maxTicksLimit = this._cashChartTickLimit();
+        this._syncCashChartScale(chart, trend);
         chart.update();
+    }
+
+    _openCashChartDay(index) {
+        const trend = this.state.kpis.cashTrend || {};
+        const day = (trend.days || [])[index];
+        if (!day) {
+            return;
+        }
+        this.switchTab("financials", "cash", {
+            filters: {
+                cashDirection: "all",
+                cashDateFrom: day,
+                cashDateTo: day,
+            },
+        });
     }
 
     async renderCashChart() {
@@ -427,7 +545,7 @@ export class ShahtajDashboard extends Component {
         if (!canvas) {
             return;
         }
-        const trend = this.state.kpis.cashTrend || { labels: [], cashIn: [], cashOut: [] };
+        const trend = this.state.kpis.cashTrend || { labels: [], days: [], cashIn: [], cashOut: [] };
         if (this.cashChart && this.cashChart.canvas === canvas) {
             this._cashChartToken += 1;
             this._applyCashTrend(this.cashChart, trend);
@@ -441,60 +559,82 @@ export class ShahtajDashboard extends Component {
         }
         this.destroyCashChart();
         this.cashChart = new ChartLib(canvas, {
-            type: "bar",
+            type: "line",
             data: {
                 labels: trend.labels,
-                datasets: [
-                    {
-                        label: "Cash in",
-                        data: trend.cashIn,
-                        backgroundColor: "rgba(250, 204, 21, 0.95)",
-                        borderRadius: 4,
-                        maxBarThickness: 18,
-                    },
-                    {
-                        label: "Cash out",
-                        data: trend.cashOut,
-                        backgroundColor: "rgba(29, 78, 216, 0.88)",
-                        borderRadius: 4,
-                        maxBarThickness: 18,
-                    },
-                ],
+                datasets: this._cashChartDatasets(canvas, trend),
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                animation: { duration: 350 },
                 interaction: { mode: "index", intersect: false },
+                onHover: (event, elements) => {
+                    const target = event.native?.target;
+                    if (target) {
+                        target.style.cursor = elements.length ? "pointer" : "default";
+                    }
+                },
+                onClick: (_event, elements) => {
+                    if (elements.length) {
+                        this._openCashChartDay(elements[0].index);
+                    }
+                },
                 plugins: {
                     legend: {
                         labels: {
                             color: "#1e3a8a",
-                            boxWidth: 12,
-                            font: { weight: "600" },
+                            usePointStyle: true,
+                            pointStyle: "circle",
+                            boxWidth: 8,
+                            boxHeight: 8,
+                            font: { size: 11, weight: "600" },
                         },
                     },
                     tooltip: {
+                        backgroundColor: "rgba(15, 23, 42, 0.92)",
+                        titleFont: { size: 12, weight: "700" },
+                        bodyFont: { size: 12 },
+                        padding: 10,
+                        displayColors: true,
                         callbacks: {
-                            label: (context) => `${context.dataset.label}: ${this.formatMoney(context.parsed.y)}`,
+                            label: (context) => `${context.dataset.label}: ${this.formatCompactRs(context.parsed.y)}`,
+                            footer: (items) => {
+                                const cashIn = items.find((item) => item.dataset.label === "Cash in")?.parsed?.y || 0;
+                                const cashOut = items.find((item) => item.dataset.label === "Cash out")?.parsed?.y || 0;
+                                return `Net: ${this.formatCompactRs(cashIn - cashOut)}`;
+                            },
                         },
                     },
                 },
                 scales: {
                     x: {
-                        ticks: { color: "#1e40af", maxRotation: 0, autoSkip: true, maxTicksLimit: 10 },
+                        ticks: {
+                            color: "#1e40af",
+                            maxRotation: 0,
+                            autoSkip: true,
+                            maxTicksLimit: this._cashChartTickLimit(),
+                            font: { size: 11 },
+                        },
                         grid: { display: false },
+                        border: { display: false },
                     },
                     y: {
                         beginAtZero: true,
                         ticks: {
                             color: "#1e40af",
-                            callback: (value) => this.formatMoney(value),
+                            maxTicksLimit: 5,
+                            font: { size: 11 },
+                            callback: (value) => this.formatCompactMoney(value),
                         },
-                        grid: { color: "rgba(30, 64, 175, 0.12)" },
+                        grid: { color: "rgba(30, 64, 175, 0.10)", lineWidth: 1 },
+                        border: { display: false },
                     },
                 },
             },
         });
+        this._syncCashChartScale(this.cashChart, trend);
+        this.cashChart.update();
     }
     get hasFinancialAccess() {
         return hasFinancialAccess();

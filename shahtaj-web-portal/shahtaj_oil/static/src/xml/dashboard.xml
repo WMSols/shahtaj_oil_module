@@ -212,11 +212,12 @@
                 margin-bottom: 8px;
             }
             .so-ov-finance-value {
-                font-size: 1.35rem;
+                font-size: clamp(1.05rem, 1.6vw, 1.35rem);
                 font-weight: 800;
                 color: #1e3a8a;
                 line-height: 1.2;
                 letter-spacing: -0.03em;
+                overflow-wrap: anywhere;
             }
             .so-ov-finance-value.so-ov-finance-value--neg {
                 color: #b45309;
@@ -242,11 +243,30 @@
                 background: #facc15;
                 color: #1e3a8a;
             }
+            .so-ov-finance-head {
+                flex-wrap: wrap;
+            }
             .so-ov-chart {
                 position: relative;
-                height: 240px;
+                height: clamp(210px, 28vw, 280px);
                 z-index: 1;
                 margin-top: 8px;
+            }
+            .so-ov-chart-hint {
+                position: relative;
+                z-index: 1;
+                margin-top: 8px;
+                color: #1d4ed8;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            @media (max-width: 767.98px) {
+                .so-ov-finance-metric {
+                    padding: 12px;
+                }
+                .so-ov-chart {
+                    height: 210px;
+                }
             }
             .so-ov-loading {
                 position: absolute;
@@ -903,7 +923,7 @@
                                 </div>
                                     <div t-if="this.canSeeCard('financials')" t-att-class="this.overviewSpanClass('financials')">
                                         <div class="so-ov-card so-ov-finance p-4">
-                                            <div class="d-flex align-items-start justify-content-between gap-3 mb-4 position-relative" style="z-index: 1;">
+                                            <div class="so-ov-finance-head d-flex align-items-start justify-content-between gap-3 mb-4 position-relative" style="z-index: 1;">
                                                 <div class="d-flex align-items-center gap-3">
                                                     <div class="so-ov-icon so-ov-icon--gold">
                                                         <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -926,31 +946,32 @@
                                                 <div class="col-6 col-lg-3">
                                                     <div class="so-ov-finance-metric" t-on-click="() => this.openCash('inbound')">
                                                         <div class="so-ov-finance-label">Cash in</div>
-                                                        <div class="so-ov-finance-value" t-esc="this.formatMoney(this.state.kpis.cashIn)"/>
+                                                        <div class="so-ov-finance-value" t-att-title="this.formatMoney(this.state.kpis.cashIn)" t-esc="this.formatCompactRs(this.state.kpis.cashIn)"/>
                                                     </div>
                                                 </div>
                                                 <div class="col-6 col-lg-3">
                                                     <div class="so-ov-finance-metric" t-on-click="() => this.openCash('outbound')">
                                                         <div class="so-ov-finance-label">Cash out</div>
-                                                        <div class="so-ov-finance-value" t-esc="this.formatMoney(this.state.kpis.cashOut)"/>
+                                                        <div class="so-ov-finance-value" t-att-title="this.formatMoney(this.state.kpis.cashOut)" t-esc="this.formatCompactRs(this.state.kpis.cashOut)"/>
                                                     </div>
                                                 </div>
                                                 <div class="col-6 col-lg-3">
                                                     <div class="so-ov-finance-metric" t-on-click="() => this.switchTab('financials', 'money')">
                                                         <div class="so-ov-finance-label">Net cash</div>
-                                                        <div t-attf-class="so-ov-finance-value #{this.state.kpis.netCash &lt; 0 ? 'so-ov-finance-value--neg' : ''}" t-esc="this.formatMoney(this.state.kpis.netCash)"/>
+                                                        <div t-attf-class="so-ov-finance-value #{this.state.kpis.netCash &lt; 0 ? 'so-ov-finance-value--neg' : ''}" t-att-title="this.formatMoney(this.state.kpis.netCash)" t-esc="this.formatCompactRs(this.state.kpis.netCash)"/>
                                                     </div>
                                                 </div>
                                                 <div class="col-6 col-lg-3">
                                                     <div class="so-ov-finance-metric" t-on-click="() => this.switchTab('financials', 'credit')">
                                                         <div class="so-ov-finance-label">Still owed</div>
-                                                        <div class="so-ov-finance-value" t-esc="this.formatMoney(this.state.kpis.stillOwed)"/>
+                                                        <div class="so-ov-finance-value" t-att-title="this.formatMoney(this.state.kpis.stillOwed)" t-esc="this.formatCompactRs(this.state.kpis.stillOwed)"/>
                                                     </div>
                                                 </div>
                                             </div>
                                             <div class="so-ov-chart">
                                                 <canvas t-ref="cashChart"/>
                                             </div>
+                                            <div class="so-ov-chart-hint">Hover a day for cash amounts in k. Click a day to open that cash activity.</div>
                                             <div t-if="this.state.isLoadingCash" class="so-ov-loading">
                                                 <span class="spinner-border text-primary" role="status"></span>
                                                 <span class="small fw-bold" style="color: #1e3a8a;">Loading financials...</span>
